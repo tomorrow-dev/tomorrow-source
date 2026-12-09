@@ -3,6 +3,8 @@
 # un espace ws.sh ; affiche les comportements qui diffèrent.
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd); T=/tmp/tsrc-conf
+# TSRC_WS="tsrc ws" runs the suite on the Rust implementation instead of the ws.sh prototype.
+WS=${TSRC_WS:-$D/ws.sh}
 unshare -r rm -rf "$T"; mkdir -p "$T/src"
 
 # Fixtures versionnées : elles forment la base (lowerdir) de l'espace.
@@ -21,8 +23,8 @@ git clone -q "$T/repo.git" "$T/ref"
 (cd "$T/ref" && python3 -I "$D/conformance.py") > "$T/ref.json"
 
 # Espace tomorrow-source.
-"$D/ws.sh" create "$T/repo.git" "$SHA" "$T/snap" "$T/ws" >/dev/null
-"$D/ws.sh" run "$T/ws" python3 -I "$D/conformance.py" > "$T/ws.json"
+$WS create "$T/repo.git" "$SHA" "$T/snap" "$T/ws" >/dev/null
+$WS run "$T/ws" python3 -I "$D/conformance.py" > "$T/ws.json"
 
 python3 - "$T/ref.json" "$T/ws.json" <<'EOF'
 import json, sys
