@@ -116,6 +116,8 @@ def main():
     ap.add_argument("--max-attempts", type=int, default=2)
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--timeout-min", type=int, default=120)
+    ap.add_argument("--tsrc", help="path to the tsrc binary: use `tsrc ws` and `tsrc integrate` instead of the "
+                    "ws.sh prototype and the integration script")
     ap.add_argument("--out")
     a = ap.parse_args()
     proj = PROJECTS[a.project]
@@ -133,9 +135,17 @@ def main():
     (repo / "info" / "attributes").write_text("*.rs merge=union\n")
     main_wt = run / "main"
     sh(["git", "-C", str(repo), "worktree", "add", "-q", str(main_wt), "main"])
-    lock, integrate = run / "merge.lock", run / "integrate.sh"
-    integrate.write_text(INTEGRATE_SH.format(lock=lock, test=TEST))
-    integrate.chmod(0o755)
+    if a.tsrc:
+        # The project declares its verification; tsrc integrate does the rest. Union merges stay in info/attributes,
+        # as in the script, so both integrations merge the same way.
+        ws_cmd, integrate = [a.tsrc, "ws"], f"{a.tsrc} integrate"
+        (main_wt / "tsrc.toml").write_text(f'[verify]\ncommand = "{TEST}"\n')
+        sh("git add tsrc.toml && git -c user.name=bench -c user.email=bench@localhost commit -qm 'Add tsrc.toml'",
+           cwd=main_wt)
+    else:
+        ws_cmd, integrate = [str(HERE / "ws.sh")], run / "integrate.sh"
+        integrate.write_text(INTEGRATE_SH.format(lock=run / "merge.lock", test=TEST))
+        integrate.chmod(0o755)
 
     env = dict(os.environ, CARGO_BUILD_JOBS=str(a.jobs), CARGO_INCREMENTAL="0",
                GIT_AUTHOR_NAME="agent", GIT_AUTHOR_EMAIL="agent@localhost",
@@ -153,8 +163,8 @@ def main():
         snap = run / f"snap-{base[:12]}"
         snap.mkdir()
         sh(f"git -C {repo} archive {base} | tar -x -C {snap}")
-        sh([str(HERE / "ws.sh"), "create", str(repo), base, str(snap), str(run / "seed")], env=env)
-        sh([str(HERE / "ws.sh"), "run", str(run / "seed"), *TEST.split(), "--no-run"], env=env)
+        sh([*ws_cmd, "create", str(repo), base, str(snap), str(run / "seed")], env=env)
+        sh([*ws_cmd, "run", str(run / "seed"), *TEST.split(), "--no-run"], env=env)
         (run / "seed" / "u" / "target").rename(run / "warm")
         env["TSRC_LAYERS"] = f"target={run / 'warm'}"
     seed_s = time.monotonic() - t_seed
@@ -196,8 +206,8 @@ def main():
                     sh(f"git -C {repo} archive {base} | tar -x -C {tmp}")
                     tmp.rename(snap)
             ws = run / f"ws-{t['name']}-{t['attempts']}"
-            sh([str(HERE / "ws.sh"), "create", str(repo), base, str(snap), str(ws)], env=env)
-            r = subprocess.run([str(HERE / "ws.sh"), "run", str(ws), *cmd], capture_output=True, text=True, env=env)
+            sh([*ws_cmd, "create", str(repo), base, str(snap), str(ws)], env=env)
+            r = subprocess.run([*ws_cmd, "run", str(ws), *cmd], capture_output=True, text=True, env=env)
         u = parse_usage(r.stdout)
         with lk:
             stats["sessions"] += 1
@@ -238,7 +248,8 @@ def main():
     if a.mode == "git-sccache":
         sh(["sccache", "--stop-server"], env=env, check=False)
     disk = sh(f"du -sm {run} | cut -f1", check=False).stdout.strip()
-    res = {"project": a.project, "mode": a.mode, "agents": a.agents, "tasks": a.tasks, "model": a.model,
+    res = {"project": a.project, "mode": a.mode, "impl": "tsrc" if a.tsrc else "prototype",
+           "agents": a.agents, "tasks": a.tasks, "model": a.model,
            "seed_min": round(seed_s / 60, 1),
            "wall_min": round(wall / 60, 1), "integrated": len(stats["integrated"]), "dropped": stats["dropped"],
            "sessions": stats["sessions"], "requeued": stats["requeued"], "agent_errors": stats["errors"],
