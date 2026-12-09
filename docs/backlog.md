@@ -5,8 +5,8 @@ they run through a subscription via the agent's CLI, never through an API key.
 
 ## Next
 
-1. **A large project with real agents**: the same comparison as bench 0012 on a workspace with dozens of crates
-   (tomorrow-code), at the lowest priority, to measure how the gain grows with the build.
+1. **A large project with real agents**: done at 2 agents and one-crate verification (bench 0013: 1.8× faster,
+   −84% disk). Next: 4+ agents and workspace-wide verification on a machine with enough memory.
 2. **Smarter merges**: `[merge.drivers]` in `tsrc.toml` plugs any merge driver into `tsrc integrate`. Next:
    measure mergiraf (syntax-aware, tree-sitter) on the bench 0012 conflicts, then by default for supported languages.
 3. **Layered build artifacts beyond Rust**: `node_modules` and a C/C++ build; how often to rebuild the warm base.
@@ -36,6 +36,7 @@ they run through a subscription via the agent's CLI, never through an API key.
 
 | Item | Result |
 |------|--------|
+| **Real agents, large workspace** | [bench 0013](benchmarks/0013-real-agents-large-workspace.md): 2 agents, 1.8× faster, −84% disk |
 | **Real agents, real build** | [bench 0012](benchmarks/0012-real-agents-build.md): workspaces 7.4× faster than Git worktrees with sccache, −9% cost, −69% disk |
 | Real agents, no build | [bench 0011](benchmarks/0011-real-agents-sync-union.md): plain worktrees with `merge=union` match Tomorrow Source |
 | Real agents, central merge queue | [bench 0010](benchmarks/0010-real-agents.md): loses to agents that integrate themselves; dropped (ADR 0003) |

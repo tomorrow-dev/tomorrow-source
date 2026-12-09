@@ -29,6 +29,8 @@ All notable changes to this project are documented in this file. The format foll
   directory listings; FUSE conformance goes from 18/24 to 23/24.
 - `tsrc.toml` `[merge.drivers]`: a merge driver per file pattern during `tsrc integrate`, for syntax-aware merges
   of source code (mergiraf, for example).
+- Bench 0013: real agents on Tomorrow Code (19 crates), 2 agents: workspaces 1.8× faster than Git worktrees with
+  sccache, −84% disk; 4 agents in worktrees ran out of memory.
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).

@@ -57,10 +57,11 @@ agents iterate instead of waiting.
 | Project | Best setup measured | Benchmark |
 |---------|---------------------|-----------|
 | A real build (Rust, C++, large TypeScript) | **Tomorrow Source: 7.4× faster than worktrees** | [0012](docs/benchmarks/0012-real-agents-build.md) |
+| A large Cargo workspace (Tomorrow Code), 2 agents | **Tomorrow Source: 1.8× faster, −84% disk** | [0013](docs/benchmarks/0013-real-agents-large-workspace.md) |
 | No build, small repository (a Python library) | Plain Git worktrees with `merge=union` match Tomorrow Source | [0011](docs/benchmarks/0011-real-agents-sync-union.md) |
 
-The gain comes from the build. The bigger the build compared with each change, the bigger the gap should be; fd is a
-medium project, and a workspace with dozens of crates has not been measured with real agents yet.
+The gain comes from the build. On a 19-crate workspace the time gap is smaller with 2 agents (1.8×), and disk shows
+it most: worktrees need 8.6 GB against 1.4 GB, and their 4-agent run ran out of memory on a 15 GB machine.
 
 ## Git was built for people. Agents need something else.
 
@@ -96,6 +97,7 @@ Claude Code (Sonnet) run headless with a tool allowlist; the other benchmarks re
 | Finding | Result | Note |
 |---------|--------|------|
 | **Real agents, real build** | Tomorrow Source workspaces: 4.2 min against 31.0 min for Git worktrees with a warm sccache, 16/16 tasks in both, −9% cost, −69% disk | [0012](docs/benchmarks/0012-real-agents-build.md) |
+| **Real agents, large workspace** | Tomorrow Code, 2 agents: 10.4 min against 18.5 min, 8/8 in both, +4% cost, −84% disk; 4 agents in worktrees ran out of memory | [0013](docs/benchmarks/0013-real-agents-large-workspace.md) |
 | **Real agents, no build** | Plain worktrees with `merge=union` match Tomorrow Source; on such repositories, workspaces bring nothing | [0011](docs/benchmarks/0011-real-agents-sync-union.md) |
 | **A central merge queue loses** | Sending conflicts to a new agent session: 7/8 tasks in 13 sessions against 8/8 in 8 for agents that integrate themselves. The design dropped it | [0010](docs/benchmarks/0010-real-agents.md) |
 | A workspace is almost free | 2 to 110 ms and 4 KB instead of 0.3 to 2.3 s and 29 MB for a Git worktree | [0001](docs/benchmarks/0001-fuse-vs-worktrees.md) |
@@ -109,7 +111,7 @@ Claude Code (Sonnet) run headless with a tool allowlist; the other benchmarks re
 
 ## What is still open
 
-- **A large project with real agents.** A workspace with dozens of crates, to measure how the gain grows with the build.
+- **A large project at 4+ agents and workspace-wide verification.** Bench 0013 measured 2 agents and one crate.
 - **Smarter merges.** Union merges duplicate code in Rust; both setups paid for it with "Fix merge" commits. A
   syntax-aware merge is the next lever.
 - **Density with real agents.** How many agents fit on one machine when they mostly wait on the model.
