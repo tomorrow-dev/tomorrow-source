@@ -8,7 +8,8 @@ yet. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.md`.
 - `scripts/check.sh`: every check (ShellCheck, Ruff, rustfmt, clippy, tsrc-fs build, doc links). Must be green.
 - `cargo build --release --target-dir /tmp/tsrc-target`: the `tsrc` binary (workspace `crates/`).
 - `TSRC_WS="/tmp/tsrc-target/release/tsrc ws" bench/conformance.sh`: conformance on the Rust workspaces.
-- `cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir /tmp/tsrc-target`
+- `cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir /tmp/tsrc-target`: `tsrc ws` finds
+  `tsrc-fs` next to `tsrc` (or `TSRC_FS`); `TSRC_BACKEND=fuse` runs the conformance suite on FUSE.
 - Frozen repository to replay: `git clone --mirror https://github.com/tomorrow-dev/tomorrow-code /tmp/tsrc-src.git`
 
 ## Code map
