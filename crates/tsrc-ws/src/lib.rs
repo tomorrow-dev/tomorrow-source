@@ -19,7 +19,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -312,6 +312,8 @@ pub fn warm(
     let cache = fs::canonicalize(cache)?;
     let out = cache.join(format!("{}-{}", layer.dir.replace('/', "_"), &key[..16]));
     if out.is_dir() {
+        // The modification time records the last use, for `gc`.
+        File::open(&out)?.set_modified(std::time::SystemTime::now())?;
         return Ok(out);
     }
     let seed = cache.join(format!(".seed-{}-{}", std::process::id(), &key[..16]));
@@ -336,6 +338,40 @@ pub fn warm(
     };
     let _ = Command::new(tsrc).args(["ws", "destroy"]).arg(&seed).status();
     result
+}
+
+/// Clean a warm-build cache after crashes and over time: remove the throwaway workspaces of warm builds whose
+/// process is gone, and keep only the `keep` most recently used warm builds. Returns what was removed.
+///
+/// Runs in a user namespace where the real user is root, like [`Workspace::destroy`].
+///
+/// # Errors
+/// If the cache cannot be read or an entry cannot be removed.
+pub fn gc(cache: &Path, keep: usize) -> Result<Vec<PathBuf>> {
+    let (uid, gid) = (getuid(), getgid());
+    unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
+    map_ids((uid, gid), ROOT)?;
+    let mut removed = Vec::new();
+    let mut warm = Vec::new();
+    for entry in fs::read_dir(cache)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(rest) = name.strip_prefix(".seed-") {
+            let pid = rest.split('-').next().unwrap_or_default();
+            if !Path::new("/proc").join(pid).exists() {
+                fs::remove_dir_all(entry.path())?;
+                removed.push(entry.path());
+            }
+        } else if entry.file_type()?.is_dir() {
+            warm.push((entry.metadata()?.modified()?, entry.path()));
+        }
+    }
+    warm.sort_by_key(|w| std::cmp::Reverse(w.0));
+    for (_, path) in warm.into_iter().skip(keep) {
+        fs::remove_dir_all(&path)?;
+        removed.push(path);
+    }
+    Ok(removed)
 }
 
 fn hash(text: &str) -> Result<String> {
