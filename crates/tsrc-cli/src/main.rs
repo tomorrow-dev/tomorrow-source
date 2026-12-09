@@ -56,6 +56,9 @@ enum Ws {
     /// Move a workspace onto a newer commit when it touched none of the files that changed; next run sees it.
     /// Exits 1 when the base stays (overlap, or the agent has commits and should integrate instead).
     Refresh { dir: PathBuf, repo: PathBuf, rev: String, snapshot: PathBuf },
+    /// Warm the build layers declared in the repository's tsrc.toml at `rev`, reusing those whose key files did not
+    /// change. Prints them in the `TSRC_LAYERS` format, for `tsrc ws run`.
+    Warm { repo: PathBuf, rev: String, snapshot: PathBuf, cache: PathBuf },
     /// Move a workspace from overlayfs to FUSE, keeping its changes, so directories from the base can be renamed.
     Switch { dir: PathBuf },
 }
@@ -124,6 +127,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Refresh::Overlap { paths } => println!("KEPT: changed on both sides: {}", paths.join(", ")),
             }
             Ok(if moved { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
+        Ws::Warm { repo, rev, snapshot, cache } => {
+            let text = Command::new("git")
+                .arg("--git-dir")
+                .arg(&repo)
+                .args(["show", &format!("{rev}:tsrc.toml")])
+                .output()
+                .context("read tsrc.toml")?;
+            let config = tsrc_config::Config::parse(&String::from_utf8_lossy(&text.stdout))?;
+            let exe = std::env::current_exe()?;
+            let mut layers = Vec::new();
+            for l in &config.build.layer {
+                let dir = tsrc_ws::warm(&repo, &rev, &snapshot, l, &cache, &exe)?;
+                layers.push(format!("{}={}", l.dir, dir.display()));
+            }
+            println!("{}", layers.join(" "));
+            Ok(ExitCode::SUCCESS)
         }
         Ws::Switch { dir } => {
             Workspace::open(dir, work()).switch_to_fuse()?;
