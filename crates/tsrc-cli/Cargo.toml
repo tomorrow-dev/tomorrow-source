@@ -18,4 +18,5 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+tsrc-integrate.workspace = true
 tsrc-ws.workspace = true

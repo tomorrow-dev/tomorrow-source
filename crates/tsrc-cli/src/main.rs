@@ -20,6 +20,13 @@ enum Top {
     /// Create, enter and delete agent workspaces.
     #[command(subcommand)]
     Ws(Ws),
+    /// Integrate the current work: lock, rebase on the target branch, verify (tsrc.toml), move the target forward.
+    /// Exits 1 when the agent must act (conflict, failing verification), with what to do.
+    Integrate {
+        /// Any directory of the checkout.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -63,7 +70,14 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    let Top::Ws(ws) = cli.command;
+    let ws = match cli.command {
+        Top::Ws(ws) => ws,
+        Top::Integrate { dir } => {
+            let outcome = tsrc_integrate::integrate(&dir)?;
+            println!("{outcome}");
+            return Ok(if outcome.is_integrated() { ExitCode::SUCCESS } else { ExitCode::from(1) });
+        }
+    };
     match ws {
         Ws::Create { repo, rev, snapshot, dir } => {
             let ws = Workspace::create(&repo, &rev, &snapshot, &dir, &work())?;
