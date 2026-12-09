@@ -28,6 +28,7 @@ Tomorrow Source is a research preview: the documentation is the architecture, th
 | 0010 | With real agents, does tomorrow-source beat plain Git worktrees? | [0010](benchmarks/0010-real-agents.md) |
 | 0011 | After the fixes, and against Git with `merge=union`? | [0011](benchmarks/0011-real-agents-sync-union.md) |
 | 0012 | With real agents on a project with a real build? | [0012](benchmarks/0012-real-agents-build.md) |
+| 0013 | With real agents on a large Cargo workspace? | [0013](benchmarks/0013-real-agents-large-workspace.md) |
 
 ## Plan
 
