@@ -67,6 +67,13 @@ enum Ws {
     /// Warm the build layers declared in the repository's tsrc.toml at `rev`, reusing those whose key files did not
     /// change. Prints them in the `TSRC_LAYERS` format, for `tsrc ws run`.
     Warm { repo: PathBuf, rev: String, snapshot: PathBuf, cache: PathBuf },
+    /// Clean a warm-build cache: leftovers of interrupted warm builds, and all but the most recently used builds.
+    Gc {
+        cache: PathBuf,
+        /// Warm builds to keep.
+        #[arg(long, default_value_t = 4)]
+        keep: usize,
+    },
     /// Move a workspace from overlayfs to FUSE, keeping its changes, so directories from the base can be renamed.
     Switch { dir: PathBuf },
 }
@@ -169,6 +176,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 layers.push(format!("{}={}", l.dir, dir.display()));
             }
             println!("{}", layers.join(" "));
+            Ok(ExitCode::SUCCESS)
+        }
+        Ws::Gc { cache, keep } => {
+            for p in tsrc_ws::gc(&cache, keep)? {
+                println!("removed {}", p.display());
+            }
             Ok(ExitCode::SUCCESS)
         }
         Ws::Switch { dir } => {
