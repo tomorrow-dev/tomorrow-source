@@ -35,6 +35,7 @@ All notable changes to this project are documented in this file. The format foll
   reused while their key files (lockfiles, toolchain) do not change; `tsrc-config` crate for `tsrc.toml`.
 - `tsrc ws run --cpu --memory`: per-agent limits in a transient systemd user scope (cgroup v2, no root); an agent
   over its memory limit loses its own processes, not the machine.
+- `tsrc ws gc`: removes the leftovers of interrupted warm builds and keeps the most recently used warm builds.
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).
