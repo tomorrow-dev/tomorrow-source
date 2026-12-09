@@ -45,9 +45,17 @@ enum Ws {
     /// Run a command in a workspace, mounted at the shared work path, as the real user.
     Run {
         dir: PathBuf,
-        /// Build layer `dir=/warm/base`; repeatable. Added to those in `TSRC_LAYERS`.
+        /// Build layers `dir=/warm/base`, space-separated (the output of `tsrc ws warm`); repeatable. Added to those
+        /// in `TSRC_LAYERS`.
         #[arg(long = "layer", value_name = "DIR=BASE")]
         layers: Vec<String>,
+        /// CPU limit for everything the command starts, as systemd's `CPUQuota`: `200%` is two cores.
+        #[arg(long)]
+        cpu: Option<String>,
+        /// Memory limit, as systemd's `MemoryMax`: `2G`. Above it the agent's processes are reclaimed or killed, not the
+        /// machine's.
+        #[arg(long)]
+        memory: Option<String>,
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         cmd: Vec<OsString>,
     },
@@ -65,6 +73,21 @@ enum Ws {
 
 fn work() -> PathBuf {
     std::env::var_os("TSRC_WORK").map_or_else(|| DEFAULT_WORK.into(), PathBuf::from)
+}
+
+/// Run this same `tsrc` invocation again in its own cgroup, a transient systemd user scope with the limits: no root,
+/// and the limits cover every process the agent starts.
+fn limited(cpu: Option<&str>, memory: Option<&str>) -> Result<ExitCode> {
+    let mut cmd = Command::new("systemd-run");
+    cmd.args(["--user", "--scope", "--quiet", "--collect"]).env("TSRC_SCOPED", "1");
+    if let Some(c) = cpu {
+        cmd.arg("-p").arg(format!("CPUQuota={c}"));
+    }
+    if let Some(m) = memory {
+        cmd.arg("-p").arg(format!("MemoryMax={m}")).arg("-p").arg("MemorySwapMax=0");
+    }
+    let status = cmd.arg("--").arg(std::env::current_exe()?).args(std::env::args_os().skip(1)).status()?;
+    Ok(ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1)))
 }
 
 /// The FUSE server: `TSRC_FS`, or `tsrc-fs` next to the `tsrc` binary.
@@ -109,10 +132,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", ws.dir.display());
             Ok(ExitCode::SUCCESS)
         }
-        Ws::Run { dir, layers, cmd } => {
+        Ws::Run { dir, layers, cpu, memory, cmd } => {
+            if (cpu.is_some() || memory.is_some()) && std::env::var_os("TSRC_SCOPED").is_none() {
+                return limited(cpu.as_deref(), memory.as_deref());
+            }
             let mut all = Layer::parse_list(&std::env::var("TSRC_LAYERS").unwrap_or_default())?;
             for l in &layers {
-                all.push(Layer::parse(l)?);
+                all.extend(Layer::parse_list(l)?);
             }
             let code = Workspace::open(dir, work()).run(&all, &cmd, &fuse_binary()?)?;
             Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
