@@ -27,8 +27,8 @@
 
 ---
 
-> **Research preview.** Tomorrow Source is not a product you can install yet. This repository holds the
-> architecture decisions, the benchmarks that back them, and the prototypes used to measure. Every number below is
+> **Research preview.** Tomorrow Source is not a released product yet. This repository holds the architecture
+> decisions, the benchmarks that back them, and a first `tsrc` command (workspaces and self-integration, Linux). Every number below is
 > measured, linked to its benchmark note and raw data, and reported with its limits.
 
 ## The result
@@ -88,6 +88,43 @@ A daemon on each machine gives every agent a workspace, then gets out of the way
 The core only deals with what every project has: **POSIX files, a declared verification command, and Git**. Nothing
 in it is specific to a language. The design is [ADR 0003](docs/internal/adr/0003-workspaces-and-self-integration.md).
 
+## Try the `tsrc` command
+
+Linux with unprivileged user namespaces, Git and Rust. `tsrc ws` needs `tsrc-fs` next to it only for the FUSE
+backend.
+
+```sh
+cargo build --release
+cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir target   # optional: FUSE backend
+
+# One workspace per agent, over a shared snapshot of main (extracted on first use)
+tsrc ws create  path/to/repo.git main /tmp/snap-main /tmp/agent-1
+tsrc ws run     /tmp/agent-1 --layer target=/tmp/warm-target -- claude -p "…"   # mounted at /tmp/tsrc-work
+tsrc ws refresh /tmp/agent-1 path/to/repo.git main /tmp/snap-new   # follow main if no file overlaps
+tsrc ws switch  /tmp/agent-1      # move to FUSE, to rename a directory that comes from the base
+tsrc ws destroy /tmp/agent-1
+
+# In any checkout (workspace, Git worktree, clone): lock, rebase, verify, move main
+tsrc integrate    # exit 1 with instructions on a conflict or a failing verification
+```
+
+`tsrc.toml`, at the root of the repository, tells `tsrc integrate` what to do:
+
+```toml
+[integrate]
+target = "main"                     # the branch agents integrate into
+
+[verify]
+command = "cargo test -q"           # must pass after the rebase, or the agent gets the output
+
+[merge]
+union = ["CHANGELOG.md"]            # keep both sides of a conflict; never for source code
+drivers = { "*.rs" = "mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P" }   # any Git merge driver
+```
+
+Conformance with a normal checkout: 23/24 behaviours on overlayfs (renaming a directory from the base needs
+`tsrc ws switch`), 23/24 on FUSE (no `O_TMPFILE`). See [bench 0007](docs/benchmarks/0007-conformance.md).
+
 ## Everything we measured
 
 All on one Linux machine with 16 cores, without disturbing other work (lowest priority, CPU caps). Real agents are
@@ -112,10 +149,11 @@ Claude Code (Sonnet) run headless with a tool allowlist; the other benchmarks re
 ## What is still open
 
 - **A large project at 4+ agents and workspace-wide verification.** Bench 0013 measured 2 agents and one crate.
-- **Smarter merges.** Union merges duplicate code in Rust; both setups paid for it with "Fix merge" commits. A
-  syntax-aware merge is the next lever.
+- **Smarter merges.** Union merges duplicate code in Rust; both setups paid for it with "Fix merge" commits.
+  `tsrc.toml` now accepts any merge driver; measuring a syntax-aware one (mergiraf) is next.
 - **Density with real agents.** How many agents fit on one machine when they mostly wait on the model.
-- **The daemon itself:** `tsrc-ws` and `tsrc integrate` first, then crash recovery and the MCP server.
+- **The daemon:** `tsrc ws` and `tsrc integrate` exist; per-agent cgroups, warm-build management, crash recovery
+  and the MCP server come next, then the native option in Tomorrow Code (ADR 0003, point 7).
 
 The full list is in the [roadmap](docs/backlog.md).
 

@@ -1,11 +1,12 @@
 # Tomorrow Source
 
-Source control for fleets of coding agents. Research preview: architecture, benchmarks and prototypes, no product
-yet. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.md`.
+Source control for fleets of coding agents. Research preview: architecture, benchmarks, prototypes and a first `tsrc`
+command. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.md`.
 
 ## Commands
 
-- `scripts/check.sh`: every check (ShellCheck, Ruff, rustfmt, clippy, tsrc-fs build, doc links). Must be green.
+- `scripts/check.sh`: every check (ShellCheck, Ruff, rustfmt, clippy, cargo test, tsrc-fs build, doc links).
+  Must be green.
 - `cargo build --release --target-dir /tmp/tsrc-target`: the `tsrc` binary (workspace `crates/`).
 - `TSRC_WS="/tmp/tsrc-target/release/tsrc ws" bench/conformance.sh`: conformance on the Rust workspaces.
 - `cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir /tmp/tsrc-target`: `tsrc ws` finds
@@ -28,10 +29,11 @@ yet. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.md`.
 - `~/.cargo/config.toml` may force `rustc-wrapper = "sccache"`: benches set `RUSTC_WRAPPER=""` and
   `CARGO_INCREMENTAL=0`, and never stop the global sccache server (use `SCCACHE_SERVER_PORT` for a private one).
 - overlayfs `volatile` leaves a marker in workdir that forbids remounting: empty workdir before each mount.
-- Unprivileged overlayfs cannot rename a lower directory (`EXDEV`, `git mv dir` fails); ADR 0002 decides the
-  fallback to tsrc-fs.
+- Unprivileged overlayfs cannot rename a lower directory (`EXDEV`, `git mv dir` fails): `tsrc ws switch` moves the
+  workspace to tsrc-fs.
 - Overlay workdir contains a mode-000 `work/` owned by the namespace root: delete with `unshare -r rm -rf`.
 - `pkill -f <pattern>` matches the calling shell too: use a bracket trick (`'si[m]\.py'`).
 - `bench/tsrc-fs` keeps its own empty `rustfmt.toml`: the root one (width 120) must not reformat it.
 - `tsrc ws run` unshares in-process: it must stay single-threaded before `exec`.
+- `git read-tree -m` checks the work tree: `tsrc ws refresh` rewrites index entries with `update-index --index-info`.
 - Everything is in English.

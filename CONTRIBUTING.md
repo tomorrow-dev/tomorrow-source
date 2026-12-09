@@ -22,6 +22,7 @@ and [`uv`](https://docs.astral.sh/uv/) (it runs ShellCheck and Ruff without inst
 
 | Path | What it holds |
 | --- | --- |
+| `crates/` | The `tsrc` command: `tsrc-ws` (workspaces), `tsrc-integrate` (self-integration), `tsrc-cli`. |
 | `bench/` | Prototypes and benchmark scripts: the FUSE workspace (`tsrc-fs/`), the universal workspace (`ws.sh`), the agent and merge queue simulator (`sim.py`), the conformance suite. See [bench/README.md](bench/README.md). |
 | `bench/results/` | Raw results (JSON lines) behind each benchmark note. |
 | `docs/benchmarks/` | One note per benchmark: setup, numbers, what they show, limits. |
@@ -32,7 +33,8 @@ and [`uv`](https://docs.astral.sh/uv/) (it runs ShellCheck and Ruff without inst
 
 ## Make a change
 
-1. Run every check: ShellCheck, Ruff, rustfmt, clippy, the build of `tsrc-fs`, and the relative links in the docs.
+1. Run every check: ShellCheck, Ruff, rustfmt, clippy and tests of the Rust workspace, the build of `tsrc-fs`, and
+   the relative links in the docs.
 
    ```sh
    scripts/check.sh
