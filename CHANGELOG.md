@@ -25,6 +25,8 @@ All notable changes to this project are documented in this file. The format foll
   on FUSE.
 - `tsrc ws refresh`: move a workspace onto a newer commit, keeping uncommitted and staged work, unless the agent
   touched a changed file or has commits of its own.
+- tsrc-fs: FIFOs, sockets, hard links (one inode for both names), user xattrs, and the right file type in
+  directory listings; FUSE conformance goes from 18/24 to 23/24.
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).
