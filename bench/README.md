@@ -29,4 +29,5 @@ git clone --mirror https://github.com/tomorrow-dev/tomorrow-code /tmp/tsrc-src.g
 | `build-layers.sh` | 0006 | A warm shared build output with a layer per agent |
 | `conformance.sh`, `conformance.py` | 0007 | 24 filesystem behaviours, workspace against a normal clone |
 | `matrix-refresh.sh` | 0008 | Stale bases with and without automatic refresh |
+| `real_agents.py` | 0010 | Real Claude Code agents: Git worktrees against tomorrow-source workspaces and merge queue |
 | `density.sh` | 0009 | N agents building at once, with and without per-agent cgroup limits |

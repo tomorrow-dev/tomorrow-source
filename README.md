@@ -77,13 +77,14 @@ once, so treat differences under about 10% as noise.
 | Layered build artifacts work | Each agent gets a write layer over one warm, shared build output: 3 agents recompile their own change in 24 s with 26 s of CPU and 20 MB of disk in total, instead of 146 s, 550 s and 1,080 MB with one build directory each | [bench 0006](docs/benchmarks/0006-layered-build-artifacts.md) |
 | Moving an agent's base forward pays off | Refreshing the workspace base while the agent works, when `main` did not touch its files: every task lands (16/16 instead of 14/16) and wasted attempts drop from 8 to 5 on average, at no throughput cost | [bench 0008](docs/benchmarks/0008-stale-bases.md) |
 | Agents share a machine fairly | Per-agent cgroups (1 core, 1 GiB, no root) cost nothing and cut the p95 build latency by a third at 8 agents; an agent that builds needs about 1 core and 0.5 GB | [bench 0009](docs/benchmarks/0009-density.md) |
+| **With real agents, the current merge queue loses to plain Git** | 4 Claude Code agents, 8 tasks that all touch the same files: Git worktrees, where each agent rebases and integrates its own work, land 8/8 in 8 sessions; tomorrow-source lands 7/8 in 13 sessions for about 20% more cost, because every conflict the queue finds costs a whole new agent session. Conflicts must be resolved by the agent that wrote the change, in its session | [bench 0010](docs/benchmarks/0010-real-agents.md) |
 | Workspaces behave like a normal filesystem | 23 of 24 behaviours identical to a normal clone (locks, mmap, SQLite WAL, inotify, sockets, hard links, xattrs, Git…); renaming a directory that comes from the base fails without privileges; `ws.sh switch` moves the workspace to FUSE, keeping its changes, and `git mv` then works | [bench 0007](docs/benchmarks/0007-conformance.md) |
 | Any ecosystem behaves as in a normal checkout | TypeScript (npm, pnpm, Bun), Go, C, C++, Python, PHP, Zig and Perl; up to 20,000 artifact files per workspace, none of them in the changeset | [bench 0005](docs/benchmarks/0005-ecosystems.md) |
 
 ## What is still open
 
-- **Real agents.** The decisive test: real coding agents on real tasks, compared with plain Git worktrees, measured
-  in verified changes integrated per hour.
+- **Real agents, after the fix.** Bench 0010 shows the integration model must change: agents sync and resolve
+  conflicts in their own session, trivial conflicts are merged without an agent. Then measure again.
 - **Density with real agents.** Real agents mostly wait on the model and build only now and then: how many fit.
 - **Layered build artifacts beyond Rust.** The same mechanism on `node_modules` and a C/C++ build, and how often to
   rebuild the warm base as `main` moves.

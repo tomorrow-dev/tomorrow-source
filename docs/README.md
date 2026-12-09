@@ -23,6 +23,7 @@ Tomorrow Source is a research preview: the documentation is the architecture, th
 | 0007 | Does a workspace behave like a normal filesystem? | [0007](benchmarks/0007-conformance.md) |
 | 0008 | Should an agent's base follow `main` while it works? | [0008](benchmarks/0008-stale-bases.md) |
 | 0009 | How many agents fit on one machine, and do per-agent limits help? | [0009](benchmarks/0009-density.md) |
+| 0010 | With real agents, does tomorrow-source beat plain Git worktrees? | [0010](benchmarks/0010-real-agents.md) |
 
 ## Plan
 
