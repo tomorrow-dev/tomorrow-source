@@ -1,0 +1,6 @@
+{"agents": 2, "limits": "none", "checks": 12, "checks_per_min": 8.0, "p50_s": 13.6, "p95_s": 24.6, "per_agent_min": 6, "per_agent_max": 6, "peak_mem_mb_max": null}
+{"agents": 2, "limits": "cgroup", "checks": 24, "checks_per_min": 16.0, "p50_s": 6.8, "p95_s": 11.8, "per_agent_min": 12, "per_agent_max": 12, "peak_mem_mb_max": 517}
+{"agents": 4, "limits": "none", "checks": 40, "checks_per_min": 26.7, "p50_s": 7.6, "p95_s": 14.3, "per_agent_min": 10, "per_agent_max": 10, "peak_mem_mb_max": null}
+{"agents": 4, "limits": "cgroup", "checks": 51, "checks_per_min": 34.0, "p50_s": 6.4, "p95_s": 13.4, "per_agent_min": 12, "per_agent_max": 13, "peak_mem_mb_max": 505}
+{"agents": 8, "limits": "none", "checks": 66, "checks_per_min": 44.0, "p50_s": 9.0, "p95_s": 16.4, "per_agent_min": 8, "per_agent_max": 9, "peak_mem_mb_max": null}
+{"agents": 8, "limits": "cgroup", "checks": 80, "checks_per_min": 53.3, "p50_s": 9.4, "p95_s": 10.9, "per_agent_min": 10, "per_agent_max": 10, "peak_mem_mb_max": 511}

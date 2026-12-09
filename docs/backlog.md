@@ -11,7 +11,9 @@ Référence : ADR 0002. Fait : benchs 0001 (FUSE contre worktrees) et 0002 (simu
     supprime les abandons (16/16) et divise le travail perdu par deux ; à intégrer au démon.
     Initial : **Base périmée** : gain d'une mise à jour automatique de la base d'un agent quand les fichiers
     modifiés ne le concernent pas.
-1e. **Densité et cgroups** : nombre d'agents réels qui tiennent sur la machine, limites de processeur
+1e. ~~**Densité et cgroups**~~ fait (`docs/benchmarks/0009-densite.md`) : ~1 cœur et 0,5 Go par agent qui
+    compile ; les limites par cgroup stabilisent la latence (p95 −33 % à 8 agents).
+    Initial : **Densité et cgroups** : nombre d'agents réels qui tiennent sur la machine, limites de processeur
     et de mémoire par agent.
 1f. ~~**Compatibilité multi-langages**~~ fait (`docs/benchmarks/0005-multi-langages.md`, 7 écosystèmes, aucune différence).   (`bench/polyglot.sh`) : installation et build/tests dans un espace
     overlayfs contre un clone normal, sur des dépôts open source (pnpm+turbo, npm, Laravel, Go,
@@ -20,7 +22,8 @@ Référence : ADR 0002. Fait : benchs 0001 (FUSE contre worktrees) et 0002 (simu
 1g. ~~Changeset qui respecte le `.gitignore`~~ fait dans `sim.py` (`drop_ignored`).
 1h. ~~**Suite de conformité par comportement**~~ faite (`docs/benchmarks/0007-conformite.md`) : 23/24 ;
     le renommage d'un dossier de la base échoue (`git mv`). Décision : hybride (ADR 0002) ;
-    à faire : bascule overlayfs → tsrc-fs, et mesurer la fréquence de ces renommages sur de vraies tâches.
+    bascule faite (`ws.sh switch`, `git mv` d'un dossier vérifié) ; reste : la déclencher automatiquement
+    et mesurer la fréquence de ces renommages sur de vraies tâches.
     Initial : **Suite de conformité par comportement** (universelle, tous langages) : sous-ensemble de
     pjdfstest et xfstests, plus des tests ciblés (liens physiques, rename, inotify, verrous, mmap,
     sockets, FIFO, xattrs, ACL, bit exécutable, gros fichiers) dans un espace overlayfs.

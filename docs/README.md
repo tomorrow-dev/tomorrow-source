@@ -23,6 +23,7 @@ The notes are in French for now; they will be translated before the repository g
 | 0006 | Do layered build artifacts work? | [0006](benchmarks/0006-artefacts-en-couches.md) |
 | 0007 | Does a workspace behave like a normal filesystem? | [0007](benchmarks/0007-conformite.md) |
 | 0008 | Should an agent's base follow `main` while it works? | [0008](benchmarks/0008-base-perimee.md) |
+| 0009 | How many agents fit on one machine, and do per-agent limits help? | [0009](benchmarks/0009-densite.md) |
 
 ## Plan
 

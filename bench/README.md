@@ -14,7 +14,7 @@ git clone --mirror https://github.com/tomorrow-dev/tomorrow-code /tmp/tsrc-src.g
 | Path | What it is |
 | --- | --- |
 | `tsrc-fs/` | FUSE workspace: a shared read-only snapshot and a write layer per agent; deletions are whiteout files. `cargo build --release` |
-| `ws.sh` | Universal workspace: overlayfs in a user namespace, the same path for every agent, the real user, a real `.git` sharing the object store, optional layered build artifacts (`TSRC_LAYERS`). |
+| `ws.sh` | Universal workspace: overlayfs in a user namespace, the same path for every agent, the real user, a real `.git` sharing the object store, optional layered build artifacts (`TSRC_LAYERS`). `ws.sh switch` moves a workspace to tsrc-fs, keeping its changes, when a directory from the base must be renamed. |
 | `sim.py` | Simulated agents replaying a repository's history, and a merge queue with fixed or adaptive batches, bisection and optional base refresh. |
 
 ## Benchmarks
@@ -29,3 +29,4 @@ git clone --mirror https://github.com/tomorrow-dev/tomorrow-code /tmp/tsrc-src.g
 | `build-layers.sh` | 0006 | A warm shared build output with a layer per agent |
 | `conformance.sh`, `conformance.py` | 0007 | 24 filesystem behaviours, workspace against a normal clone |
 | `matrix-refresh.sh` | 0008 | Stale bases with and without automatic refresh |
+| `density.sh` | 0009 | N agents building at once, with and without per-agent cgroup limits |
