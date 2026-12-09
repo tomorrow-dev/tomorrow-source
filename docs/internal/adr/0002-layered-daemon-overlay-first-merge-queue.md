@@ -1,7 +1,7 @@
 ---
 id: 0002
 title: A layered daemon, Scion-style — merge queue first, overlayfs by default, Git as the first storage
-status: proposed
+status: superseded-in-part by 0003
 supersedes: "0001 (jj-lib storage, FUSE at the core of the system, build order)"
 ---
 

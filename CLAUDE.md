@@ -1,7 +1,7 @@
 # Tomorrow Source
 
 Source control for fleets of coding agents. Research preview: architecture, benchmarks and prototypes, no product
-yet. Current design: `docs/internal/adr/0002-*.md`. Tracker: `docs/backlog.md`.
+yet. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.md`.
 
 ## Commands
 
@@ -12,6 +12,7 @@ yet. Current design: `docs/internal/adr/0002-*.md`. Tracker: `docs/backlog.md`.
 ## Code map
 
 - `bench/ws.sh`: universal workspace (overlayfs + user namespaces); `bench/tsrc-fs/`: FUSE workspace.
+- `bench/real_agents.py` (no build) and `bench/real_agents_build.py` (Rust build): real Claude Code agents.
 - `bench/sim.py`: agents and merge queue simulator; `bench/matrix*.sh` drive it.
 - `bench/conformance.{sh,py}`: behaviour suite, workspace against a normal clone.
 - `docs/benchmarks/NNNN-*.md` + `bench/results/NNNN.jsonl`: one note and its raw data per benchmark.
