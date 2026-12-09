@@ -117,3 +117,17 @@ fn declared_drivers_resolve_conflicts() {
     assert!(integrate(&b).unwrap().is_integrated());
     assert_eq!(git(&main, &["show", "main:code.txt"]), "from a\nfrom b\none");
 }
+
+#[test]
+fn every_integration_is_logged() {
+    let (_t, _main, a, b) = setup("");
+    commit(&a, "code.txt", "from a\n");
+    commit(&b, "code.txt", "from b\n");
+    assert!(integrate(&a).unwrap().is_integrated());
+    assert!(!integrate(&b).unwrap().is_integrated());
+    let log = tsrc_integrate::read_log(&b, 10).unwrap();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log[0].contains(r#""outcome":"integrated","target":"main""#), "{}", log[0]);
+    assert!(log[1].contains(r#""outcome":"conflict","files":["code.txt"]"#), "{}", log[1]);
+    assert_eq!(tsrc_integrate::read_log(&a, 1).unwrap(), log[1..]);
+}
