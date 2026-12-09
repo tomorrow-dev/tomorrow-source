@@ -9,7 +9,8 @@ they run through a subscription via the agent's CLI, never through an API key.
    −84% disk). Next: 4+ agents and workspace-wide verification on a machine with enough memory.
 2. **Smarter merges**: `[merge.drivers]` in `tsrc.toml` plugs any merge driver into `tsrc integrate`. Next:
    measure mergiraf (syntax-aware, tree-sitter) on the bench 0012 conflicts, then by default for supported languages.
-3. **Layered build artifacts beyond Rust**: `node_modules` and a C/C++ build; how often to rebuild the warm base.
+3. **Layered build artifacts beyond Rust**: done (bench 0015: npm and CMake work, 14× on fmt). Next: rebuild
+   keyless warm layers when agents' own rebuilds grow, measured with real agents.
 4. **Density with real agents**: how many agents fit on one machine when they mostly wait on the model.
 5. **Directory renames**: trigger `ws.sh switch` automatically, and measure how often real tasks need it.
 6. **More ecosystems**: 10 validated (bench 0005). Not testable on this machine: Java (JDK 8 too old), Gradle/Kotlin,
