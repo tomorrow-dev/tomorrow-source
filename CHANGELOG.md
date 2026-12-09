@@ -37,6 +37,9 @@ All notable changes to this project are documented in this file. The format foll
   over its memory limit loses its own processes, not the machine.
 - `tsrc ws gc`: removes the leftovers of interrupted warm builds and keeps the most recently used warm builds.
 - `tsrc ws create` is atomic: built aside and renamed, an interrupted creation never blocks the next one.
+- `tsrc ws hold` and `tsrc ws exec`: a host process reaches a workspace through `/proc/<pid>/root` and runs
+  commands inside it; the seam for Tomorrow Code ([integration guide](docs/integration/tomorrow-code.md)).
+- Bench 0014: the `tsrc` binary reproduces the prototype on fd (3.7 min, 8/8).
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).

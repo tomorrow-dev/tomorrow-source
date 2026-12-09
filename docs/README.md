@@ -29,6 +29,12 @@ Tomorrow Source is a research preview: the documentation is the architecture, th
 | 0011 | After the fixes, and against Git with `merge=union`? | [0011](benchmarks/0011-real-agents-sync-union.md) |
 | 0012 | With real agents on a project with a real build? | [0012](benchmarks/0012-real-agents-build.md) |
 | 0013 | With real agents on a large Cargo workspace? | [0013](benchmarks/0013-real-agents-large-workspace.md) |
+| 0014 | Does the `tsrc` binary hold the prototype's result? | [0014](benchmarks/0014-tsrc-binary.md) |
+
+## Integration
+
+- [Tomorrow Code](integration/tomorrow-code.md): where Tomorrow Source plugs in, and how a host process reaches a
+  workspace (`tsrc ws hold`, `tsrc ws exec`).
 
 ## Plan
 

@@ -103,6 +103,8 @@ LAYERS=$(tsrc ws warm path/to/repo.git main /tmp/snap-main /tmp/warm)   # warm b
 tsrc ws run     /tmp/agent-1 --layer "$LAYERS" --cpu 200% --memory 4G -- claude -p "…"   # at /tmp/tsrc-work
 tsrc ws refresh /tmp/agent-1 path/to/repo.git main /tmp/snap-new   # follow main if no file overlaps
 tsrc ws switch  /tmp/agent-1      # move to FUSE, to rename a directory that comes from the base
+tsrc ws hold    /tmp/agent-1 &      # keep it mounted for host processes: prints <pid>, /proc/<pid>/root/tmp/tsrc-work
+tsrc ws exec    <pid> -- cargo test  # run inside a held workspace, at the shared path
 tsrc ws destroy /tmp/agent-1
 tsrc ws gc      /tmp/warm --keep 4   # leftovers of interrupted warm builds, least recently used warm builds
 
@@ -141,6 +143,7 @@ Claude Code (Sonnet) run headless with a tool allowlist; the other benchmarks re
 | Finding | Result | Note |
 |---------|--------|------|
 | **Real agents, real build** | Tomorrow Source workspaces: 4.2 min against 31.0 min for Git worktrees with a warm sccache, 16/16 tasks in both, −9% cost, −69% disk | [0012](docs/benchmarks/0012-real-agents-build.md) |
+| **The `tsrc` binary** | Reproduces the prototype on fd: 3.7 min, 8/8, $1.18 with `tsrc ws` and `tsrc integrate` | [0014](docs/benchmarks/0014-tsrc-binary.md) |
 | **Real agents, large workspace** | Tomorrow Code, 2 agents: 10.4 min against 18.5 min, 8/8 in both, +4% cost, −84% disk; 4 agents in worktrees ran out of memory | [0013](docs/benchmarks/0013-real-agents-large-workspace.md) |
 | **Real agents, no build** | Plain worktrees with `merge=union` match Tomorrow Source; on such repositories, workspaces bring nothing | [0011](docs/benchmarks/0011-real-agents-sync-union.md) |
 | **A central merge queue loses** | Sending conflicts to a new agent session: 7/8 tasks in 13 sessions against 8/8 in 8 for agents that integrate themselves. The design dropped it | [0010](docs/benchmarks/0010-real-agents.md) |
