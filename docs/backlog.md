@@ -12,7 +12,10 @@ they run through a subscription via the agent's CLI, never through an API key.
 3. **Layered build artifacts beyond Rust**: done (bench 0015: npm and CMake work, 14× on fmt). Next: rebuild
    keyless warm layers when agents' own rebuilds grow, measured with real agents.
 4. **Density with real agents**: how many agents fit on one machine when they mostly wait on the model.
-5. **Directory renames**: trigger `ws.sh switch` automatically, and measure how often real tasks need it.
+5. **Directory renames**: measured on overlayfs: `mv dir` works (coreutils copies on `EXDEV`), and so does renaming a
+   directory the agent created; `git mv dir` and `rename(2)` on a base directory fail with "Invalid cross-device
+   link". Recipe for the host (integration guide): on that error, stop the holder, `tsrc ws switch`, hold again,
+   rerun. Next: count how often real tasks hit it.
 6. **More ecosystems**: 10 validated (bench 0005). Not testable on this machine: Java (JDK 8 too old), Gradle/Kotlin,
    C# (dotnet), Ruby, Elixir, Haskell, OCaml, Swift, Dart.
 
