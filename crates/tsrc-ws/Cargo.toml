@@ -14,3 +14,4 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 nix.workspace = true
+xattr.workspace = true

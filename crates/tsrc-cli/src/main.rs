@@ -53,10 +53,20 @@ enum Ws {
     },
     /// Delete a workspace and everything it wrote.
     Destroy { dir: PathBuf },
+    /// Move a workspace from overlayfs to FUSE, keeping its changes, so directories from the base can be renamed.
+    Switch { dir: PathBuf },
 }
 
 fn work() -> PathBuf {
     std::env::var_os("TSRC_WORK").map_or_else(|| DEFAULT_WORK.into(), PathBuf::from)
+}
+
+/// The FUSE server: `TSRC_FS`, or `tsrc-fs` next to the `tsrc` binary.
+fn fuse_binary() -> Result<PathBuf> {
+    if let Some(p) = std::env::var_os("TSRC_FS") {
+        return Ok(p.into());
+    }
+    Ok(std::env::current_exe()?.with_file_name("tsrc-fs"))
 }
 
 fn main() -> ExitCode {
@@ -98,7 +108,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             for l in &layers {
                 all.push(Layer::parse(l)?);
             }
-            match Workspace::open(dir, work()).exec(&all, &cmd)? {}
+            let code = Workspace::open(dir, work()).run(&all, &cmd, &fuse_binary()?)?;
+            Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+        }
+        Ws::Switch { dir } => {
+            Workspace::open(dir, work()).switch_to_fuse()?;
+            Ok(ExitCode::SUCCESS)
         }
         Ws::Destroy { dir } => {
             Workspace::open(dir, work()).destroy()?;

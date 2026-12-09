@@ -17,14 +17,15 @@
 //! <ws>/sha, lower   the base commit and the snapshot path
 //! ```
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
-use nix::mount::{MsFlags, mount};
+use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, unshare};
 use nix::unistd::{Gid, Uid, getgid, getuid};
 
@@ -119,22 +120,27 @@ impl Workspace {
         read_line(&self.dir.join("lower")).map(PathBuf::from)
     }
 
-    /// Mount the workspace and its layers in new namespaces, then replace the current process with `cmd`, run as the
-    /// real user in the workspace root. Only returns on error.
+    /// The filesystem the workspace is mounted with.
+    #[must_use]
+    pub fn backend(&self) -> Backend {
+        match fs::read_to_string(self.dir.join("backend")) {
+            Ok(b) if b.trim() == "fuse" => Backend::Fuse,
+            _ => Backend::Overlay,
+        }
+    }
+
+    /// Mount the workspace and its layers in new namespaces and run `cmd` as the real user in the workspace root.
+    ///
+    /// With overlayfs the current process is replaced by `cmd` and this only returns on error. With FUSE, `cmd` runs
+    /// as a child, the filesystem is unmounted after it, and its exit code is returned.
     ///
     /// The calling process must be single-threaded: the kernel refuses to move a threaded process to a new user
     /// namespace.
     ///
     /// # Errors
     /// If a namespace or a mount cannot be set up, or `cmd` cannot be executed.
-    pub fn exec<S: AsRef<OsStr>>(&self, layers: &[Layer], cmd: &[S]) -> Result<std::convert::Infallible> {
+    pub fn run<S: AsRef<OsStr>>(&self, layers: &[Layer], cmd: &[S], fuse_binary: &Path) -> Result<i32> {
         let (program, args) = cmd.split_first().context("no command to run")?;
-        self.enter(layers)?;
-        let err = Command::new(program).args(args).exec();
-        Err(err).with_context(|| format!("exec {}", program.as_ref().display()))
-    }
-
-    fn enter(&self, layers: &[Layer]) -> Result<()> {
         let (uid, gid) = (getuid(), getgid());
         let lower = self.lower()?;
         // Root in a new user namespace, with a private mount namespace.
@@ -143,7 +149,13 @@ impl Workspace {
         mount(None::<&str>, "/", None::<&str>, MsFlags::MS_REC | MsFlags::MS_PRIVATE, None::<&str>)
             .context("make mounts private")?;
         fs::create_dir_all(&self.work)?;
-        overlay(&lower, &self.dir.join("u"), &self.dir.join("w"), &self.work)?;
+        let fuse = match self.backend() {
+            Backend::Overlay => {
+                overlay(&lower, &self.dir.join("u"), &self.dir.join("w"), &self.work)?;
+                None
+            }
+            Backend::Fuse => Some(mount_fuse(fuse_binary, &lower, &self.dir.join("u"), &self.work)?),
+        };
         for l in layers {
             let target = self.work.join(&l.dir);
             let state = self.dir.join("layers").join(&l.dir);
@@ -152,9 +164,48 @@ impl Workspace {
             overlay(&l.base, &state.join("u"), &state.join("w"), &target)?;
         }
         std::env::set_current_dir(&self.work)?;
-        // Back to the real user, in a nested user namespace: files are created with the user's own ids.
-        unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
-        map_ids(ROOT, (uid, gid))
+        let Some(mut fuse) = fuse else {
+            // Back to the real user, in a nested user namespace: files are created with the user's own ids.
+            unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
+            map_ids(ROOT, (uid, gid))?;
+            let err = Command::new(program).args(args).exec();
+            return Err(err).with_context(|| format!("exec {}", program.as_ref().display()));
+        };
+        // The FUSE server must outlive the command: run it as a child, in a nested namespace as the real user.
+        let status = Command::new("unshare")
+            .args(["-U", &format!("--map-user={uid}"), &format!("--map-group={gid}"), "--"])
+            .arg(program)
+            .args(args)
+            .status()
+            .with_context(|| format!("run {}", program.as_ref().display()))?;
+        std::env::set_current_dir("/")?;
+        for l in layers.iter().rev() {
+            umount2(&self.work.join(&l.dir), MntFlags::MNT_DETACH)?;
+        }
+        umount2(&self.work, MntFlags::MNT_DETACH)?;
+        fuse.wait()?;
+        Ok(status.code().unwrap_or(128))
+    }
+
+    /// Move the workspace from overlayfs to FUSE, keeping its changes. Unprivileged overlayfs cannot rename a
+    /// directory that comes from the base (`EXDEV`); the FUSE backend can. Converts the upper layer: a whiteout
+    /// (character device 0/0) becomes a `.wh.<name>` marker, and an opaque directory gets a marker for each base
+    /// entry it hides.
+    ///
+    /// # Errors
+    /// If the upper layer cannot be converted.
+    pub fn switch_to_fuse(&self) -> Result<()> {
+        if self.backend() == Backend::Fuse {
+            return Ok(());
+        }
+        let (uid, gid) = (getuid(), getgid());
+        let lower = self.lower()?;
+        // Whiteouts and opaque markers belong to the namespace's root: convert them as that root.
+        unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
+        map_ids((uid, gid), ROOT)?;
+        convert_upper(&self.dir.join("u"), &lower, Path::new(""))?;
+        fs::write(self.dir.join("backend"), "fuse\n")?;
+        Ok(())
     }
 
     /// Delete the workspace. The overlay workdir holds a mode-000 directory owned by the namespace's root, so the
@@ -168,6 +219,74 @@ impl Workspace {
         map_ids((uid, gid), ROOT)?;
         fs::remove_dir_all(&self.dir).with_context(|| format!("remove {}", self.dir.display()))
     }
+}
+
+/// The filesystem behind a workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// overlayfs: native speed; cannot rename a directory from the base.
+    Overlay,
+    /// tsrc-fs, a FUSE layered filesystem: slower, renames anything.
+    Fuse,
+}
+
+fn convert_upper(upper: &Path, lower: &Path, rel: &Path) -> Result<()> {
+    let dir = upper.join(rel);
+    let mut present = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        let name = entry.file_name();
+        if meta.file_type().is_char_device() && meta.rdev() == 0 {
+            fs::remove_file(entry.path())?;
+            fs::write(dir.join(whiteout(&name)), "")?;
+        } else if meta.is_dir() {
+            convert_upper(upper, lower, &rel.join(&name))?;
+        }
+        present.push(name);
+    }
+    if xattr::get(&dir, OPAQUE)?.as_deref() == Some(b"y") {
+        if let Ok(base) = fs::read_dir(lower.join(rel)) {
+            for entry in base {
+                let name = entry?.file_name();
+                if !present.contains(&name) {
+                    fs::write(dir.join(whiteout(&name)), "")?;
+                }
+            }
+        }
+        xattr::remove(&dir, OPAQUE)?;
+    }
+    Ok(())
+}
+
+const OPAQUE: &str = "user.overlay.opaque";
+
+fn whiteout(name: &OsStr) -> OsString {
+    let mut w = OsString::from(".wh.");
+    w.push(name);
+    w
+}
+
+/// Start the FUSE server on `target` and wait until it is mounted.
+fn mount_fuse(binary: &Path, lower: &Path, upper: &Path, target: &Path) -> Result<Child> {
+    let parent_dev = fs::metadata(target.parent().unwrap_or(Path::new("/")))?.dev();
+    let mut child = Command::new(binary)
+        .arg(lower)
+        .arg(upper)
+        .arg(target)
+        .spawn()
+        .with_context(|| format!("start {}", binary.display()))?;
+    for _ in 0..500 {
+        if fs::metadata(target).is_ok_and(|m| m.dev() != parent_dev) {
+            return Ok(child);
+        }
+        if let Some(status) = child.try_wait()? {
+            bail!("{} exited before mounting: {status}", binary.display());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill()?;
+    bail!("{} did not mount {} within 5 s", binary.display(), target.display())
 }
 
 /// Map `outside` (ids in the parent namespace) to `inside`, after an `unshare(CLONE_NEWUSER)`.
