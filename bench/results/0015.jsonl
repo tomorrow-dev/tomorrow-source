@@ -1,0 +1,3 @@
+{"project":"ts-npm","cold_s":18.3,"cold_rc":0,"cold_mb":178,"warm_once_s":8.7,"warm_rc":0,"warm_mb":177,"agent_s":4.2,"agent_rc":0,"agent_mb":2}
+{"project":"c-cmake","cold_s":4.3,"cold_rc":0,"cold_mb":4,"warm_once_s":2.7,"warm_rc":0,"warm_mb":3,"agent_s":1.5,"agent_rc":0,"agent_mb":4}
+{"project":"cpp-cmake","cold_s":135.4,"cold_rc":0,"cold_mb":46,"warm_once_s":194.8,"warm_rc":0,"warm_mb":46,"agent_s":9.8,"agent_rc":0,"agent_mb":22}
