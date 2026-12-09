@@ -26,4 +26,4 @@ yet. Current design: `docs/internal/adr/0002-*.md`. Tracker: `docs/backlog.md`.
   fallback to tsrc-fs.
 - Overlay workdir contains a mode-000 `work/` owned by the namespace root: delete with `unshare -r rm -rf`.
 - `pkill -f <pattern>` matches the calling shell too: use a bracket trick (`'si[m]\.py'`).
-- Docs are in French for now; README, community files and code comments for contributors are in English.
+- Everything is in English.

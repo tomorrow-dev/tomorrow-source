@@ -1,104 +1,104 @@
-# Bench 0001 — tsrc-fs (FUSE) vs worktrees Git, petite échelle
+# Bench 0001 — tsrc-fs (FUSE) vs Git worktrees, small scale
 
-Date : 2026-12-08. Machine locale (16 cœurs, 15 Go, ext4 sans reflink).
-Dépôt : tomorrow-code (1 784 fichiers, environ 29 Mo hors `.git`). Script : `bench/run.sh`.
-Prototype : `bench/tsrc-fs` (fuser 0.15, une base partagée en lecture seule plus une couche
-d'écriture par agent, monothread, sans cache noyau).
+Date: 2026-12-08. Local machine (16 cores, 15 GB, ext4 without reflink).
+Repository: tomorrow-code (1,784 files, about 29 MB excluding `.git`). Script: `bench/run.sh`.
+Prototype: `bench/tsrc-fs` (fuser 0.15, one shared read-only base plus one write layer per agent,
+single-threaded, no kernel cache).
 
-| N | Mode | Création / ws | Disque / ws | Lecture complète des N ws |
+| N | Mode | Creation / ws | Disk / ws | Full read of the N ws |
 |---|------|---------------|-------------|---------------------------|
-| 1 | git  | 332 ms  | 29 Mo | 96 ms   |
-| 1 | tsrc | 26 ms   | 4 Ko  | 154 ms  |
-| 5 | git  | 1 983 ms | 29 Mo | 139 ms  |
-| 5 | tsrc | 2 ms    | 4 Ko  | 710 ms  |
-| 10 | git | 2 171 ms | 29 Mo | 319 ms  |
-| 10 | tsrc | 3 ms   | 4 Ko  | 1 449 ms |
+| 1 | git  | 332 ms  | 29 MB | 96 ms   |
+| 1 | tsrc | 26 ms   | 4 KB  | 154 ms  |
+| 5 | git  | 1,983 ms | 29 MB | 139 ms  |
+| 5 | tsrc | 2 ms    | 4 KB  | 710 ms  |
+| 10 | git | 2,171 ms | 29 MB | 319 ms  |
+| 10 | tsrc | 3 ms   | 4 KB  | 1,449 ms |
 
-Le temps de création par espace de travail, côté tsrc, baisse quand N augmente parce que les montages
-sont lancés en parallèle.
+Creation time per workspace, on the tsrc side, goes down as N grows because the mounts are started
+in parallel.
 
-`cargo check -p tmrw-core`, avec les dépendances dans un cache partagé (une seule mesure, donc
-bruitée) : worktree 15,8 s, tsrc 11,7 s.
+`cargo check -p tmrw-core`, with dependencies in a shared cache (a single measurement, so noisy):
+worktree 15.8 s, tsrc 11.7 s.
 
-## Lecture
+## Reading
 
-- **Création et disque : objectif atteint.** Création 100 à 700 fois plus rapide, et une couche
-  vide de 4 Ko par agent au lieu de 29 Mo. Le changeset de l'agent est exactement sa couche
-  d'écriture (vérifié : une modification donne un seul fichier dans la couche).
-- **Lecture : environ 5 fois plus lent.** C'est le prix du prototype : boucle FUSE monothread, et
-  aucune utilisation de `FOPEN_KEEP_CACHE` ni du passthrough FUSE (noyau 6.9 et plus). Le build ne
-  montre pas de pénalité mesurable, car le compilateur passe surtout son temps à calculer.
-- **Le critère de poursuite est rempli** (« au moins aussi bien sur les builds, clairement mieux sur
-  la création et le disque »), sous réserve de mesures répétées du build.
+- **Creation and disk: goal met.** Creation 100 to 700 times faster, and an empty 4 KB layer per
+  agent instead of 29 MB. The agent's changeset is exactly its write layer (verified: one
+  modification gives a single file in the layer).
+- **Reads: about 5 times slower.** This is the price of the prototype: single-threaded FUSE loop,
+  and no use of `FOPEN_KEEP_CACHE` or FUSE passthrough (kernel 6.9 and later). The build shows no
+  measurable penalty, since the compiler spends most of its time computing.
+- **The go/no-go criterion is met** ("at least as good on builds, clearly better on creation and
+  disk"), subject to repeated build measurements.
 
-## Suite
+## Next
 
-1. Cache noyau (`keep_cache`, TTL plus long sur la base qui ne change pas), puis passthrough FUSE.
-   Objectif : une lecture moins de 1,5 fois plus lente que sur un worktree.
-2. Répéter la mesure du build (au moins 5 fois, ordre alterné) et passer à 50 espaces de travail
-   quand une machine sera disponible.
+1. Kernel cache (`keep_cache`, longer TTL on the base, which does not change), then FUSE
+   passthrough. Goal: reads less than 1.5 times slower than on a worktree.
+2. Repeat the build measurement (at least 5 times, alternating order) and move to 50 workspaces
+   when a machine is available.
 
-## Itération 2 — cache noyau (`FOPEN_KEEP_CACHE`, TTL de 3 600 s)
+## Iteration 2 — kernel cache (`FOPEN_KEEP_CACHE`, TTL of 3,600 s)
 
-| N | Mode | Création / ws | 1re lecture | 2e lecture (cache chaud) |
+| N | Mode | Creation / ws | 1st read | 2nd read (warm cache) |
 |---|------|---------------|-------------|--------------------------|
 | 1 | git  | 235 ms   | 56 ms    | 34 ms  |
 | 1 | tsrc | 22 ms    | 145 ms   | 109 ms |
-| 10 | git | 2 348 ms | 288 ms   | 269 ms |
-| 10 | tsrc | 56 ms   | 1 446 ms | 990 ms |
+| 10 | git | 2,348 ms | 288 ms   | 269 ms |
+| 10 | tsrc | 56 ms   | 1,446 ms | 990 ms |
 
-`cargo check -p tmrw-core` × 5, ordre alterné : mis à part le premier passage (compilation du
-nouveau chemin, 19,2 s en worktree, 7,0 s en FUSE), les mesures sont identiques, entre 0,9 et 1,9 s
-dans les deux modes. **Aucune pénalité FUSE sur le build.**
+`cargo check -p tmrw-core` × 5, alternating order: apart from the first run (compiling the new path,
+19.2 s on a worktree, 7.0 s on FUSE), the measurements are identical, between 0.9 and 1.9 s in both
+modes. **No FUSE penalty on the build.**
 
-**Lecture à chaud :** encore 3 à 4 fois plus lente. Le cache des données fonctionne ; le coût restant
-vient des allers-retours `open`, `flush` et `release` faits pour chaque fichier, sur une boucle
-monothread. Pistes, par gain attendu :
-1. Répondre `ENOSYS` à `open` (no-open du noyau) et lire de façon stateless par inode : le noyau
-   n'envoie plus ni open ni release.
-2. Traiter les requêtes sur plusieurs fils (fuser 0.15 est monothread : passer à une version plus
-   récente ou faire le dispatch soi-même).
-3. Passthrough FUSE (noyau 6.9 et plus, demande `CAP_SYS_ADMIN`) pour les fichiers de la base.
+**Warm reads:** still 3 to 4 times slower. The data cache works; the remaining cost comes from the
+`open`, `flush` and `release` round trips made for each file, on a single-threaded loop. Leads, by
+expected gain:
+1. Answer `ENOSYS` to `open` (kernel no-open) and read statelessly per inode: the kernel no longer
+   sends open or release.
+2. Handle requests on several threads (fuser 0.15 is single-threaded: move to a more recent version
+   or do the dispatch ourselves).
+3. FUSE passthrough (kernel 6.9 and later, requires `CAP_SYS_ADMIN`) for base files.
 
-Ce coût ne porte que sur les lectures massives de fichiers, comme `rg` sur tout le dépôt. Le build et
-l'édition par un agent ne sont pas touchés.
+This cost only applies to mass file reads, such as `rg` over the whole repository. Building and
+editing by an agent are not affected.
 
-## Itération 3 — no-open, cache des répertoires, couche complète, lectures parallèles
+## Iteration 3 — no-open, directory cache, complete layer, parallel reads
 
-Changements dans tsrc-fs :
-- `open` et `flush` répondent `ENOSYS`, donc le noyau n'envoie plus open, flush ni release. Les
-  lectures et écritures passent par un descripteur par inode.
-- `FOPEN_CACHE_DIR` sur les répertoires.
-- Correctif : un fichier renommé devenait illisible (`join("")` ajoutait un `/` final).
-- Les suppressions sont persistées dans la couche avec des marqueurs `.wh.<nom>`, comme overlayfs :
-  la couche forme un changeset complet et survit au remontage. Test : `bench/fs-test.sh` (sed -i,
-  mv, rm -r, mkdir, symlink, append, puis remontage).
+Changes in tsrc-fs:
+- `open` and `flush` answer `ENOSYS`, so the kernel no longer sends open, flush or release. Reads and
+  writes go through one descriptor per inode.
+- `FOPEN_CACHE_DIR` on directories.
+- Fix: a renamed file became unreadable (`join("")` added a trailing `/`).
+- Deletions are persisted in the layer with `.wh.<name>` markers, like overlayfs: the layer forms a
+  complete changeset and survives a remount. Test: `bench/fs-test.sh` (sed -i, mv, rm -r, mkdir,
+  symlink, append, then remount).
 
-Lecture complète des N espaces **en parallèle**, comme le feraient N agents :
+Full read of the N workspaces **in parallel**, as N agents would do:
 
-| N | git, 1re lecture | git, 2e lecture | tsrc, 1re lecture | tsrc, 2e lecture |
+| N | git, 1st read | git, 2nd read | tsrc, 1st read | tsrc, 2nd read |
 |---|------------------|-----------------|-------------------|------------------|
 | 1  | 87 ms | 30 ms | 132 ms | 67 ms  |
 | 10 | 46 ms | 51 ms | 190 ms | 99 ms  |
 | 25 | 98 ms | 99 ms | 407 ms | 193 ms |
 
-À chaud, l'écart est maintenant d'environ 2 fois (contre 3,5 en série à l'itération 2). Création à
-25 espaces : 2 ms en tsrc contre 1,5 s en git.
+Warm, the gap is now about 2 times (versus 3.5 serially in iteration 2). Creation at 25 workspaces:
+2 ms with tsrc versus 1.5 s with git.
 
-`cargo check -p tmrw-core` × 5 : 0,89 s en moyenne en FUSE contre 1,30 s en worktree. Toujours
-aucune pénalité.
+`cargo check -p tmrw-core` × 5: 0.89 s on average on FUSE versus 1.30 s on a worktree. Still no
+penalty.
 
-Ressources à 25 démons : **3,5 Mo de RSS par démon** (85 Mo au total). En revanche, chaque démon
-garde **un descripteur ouvert par fichier lu** (1 788 pour ce dépôt) : sur un gros dépôt, il faudra
-un cache LRU de descripteurs.
+Resources at 25 daemons: **3.5 MB of RSS per daemon** (85 MB in total). On the other hand, each
+daemon keeps **one open descriptor per file read** (1,788 for this repository): on a large
+repository, an LRU cache of descriptors will be needed.
 
-## Bilan
+## Summary
 
-| Critère | Résultat |
+| Criterion | Result |
 |---------|----------|
-| Création d'un espace | 2 à 60 ms contre 0,2 à 2,3 s — **gagné** |
-| Disque par espace | 4 Ko plus les modifications, contre 29 Mo — **gagné** |
-| Build | égal ou meilleur — **gagné** |
-| Changeset = couche, suppressions comprises | vérifié — **gagné** |
-| Lecture massive | environ 2 fois plus lent à chaud — **acceptable**, pistes : multithread, passthrough |
-| Mémoire | 3,5 Mo par agent — **gagné** |
+| Workspace creation | 2 to 60 ms versus 0.2 to 2.3 s — **won** |
+| Disk per workspace | 4 KB plus modifications, versus 29 MB — **won** |
+| Build | equal or better — **won** |
+| Changeset = layer, deletions included | verified — **won** |
+| Mass reads | about 2 times slower warm — **acceptable**, leads: multithreading, passthrough |
+| Memory | 3.5 MB per agent — **won** |

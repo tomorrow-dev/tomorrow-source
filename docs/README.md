@@ -1,7 +1,6 @@
 # Documentation
 
 Tomorrow Source is a research preview: the documentation is the architecture, the evidence behind it and the plan.
-The notes are in French for now; they will be translated before the repository goes public.
 
 ## Architecture
 
@@ -17,13 +16,13 @@ The notes are in French for now; they will be translated before the repository g
 |---|----------|------|
 | 0001 | Are FUSE workspaces cheaper than Git worktrees? | [0001](benchmarks/0001-fuse-vs-worktrees.md) |
 | 0002 | End to end, where is the bottleneck? | [0002](benchmarks/0002-simulation.md) |
-| 0003 | Which batching wins with real compilation? | [0003](benchmarks/0003-vraie-verification.md) |
+| 0003 | Which batching wins with real compilation? | [0003](benchmarks/0003-real-verification.md) |
 | 0004 | How should agents share build caches? | [0004](benchmarks/0004-cache-build.md) |
-| 0005 | Do ecosystems behave as in a normal checkout? | [0005](benchmarks/0005-multi-langages.md) |
-| 0006 | Do layered build artifacts work? | [0006](benchmarks/0006-artefacts-en-couches.md) |
-| 0007 | Does a workspace behave like a normal filesystem? | [0007](benchmarks/0007-conformite.md) |
-| 0008 | Should an agent's base follow `main` while it works? | [0008](benchmarks/0008-base-perimee.md) |
-| 0009 | How many agents fit on one machine, and do per-agent limits help? | [0009](benchmarks/0009-densite.md) |
+| 0005 | Do ecosystems behave as in a normal checkout? | [0005](benchmarks/0005-ecosystems.md) |
+| 0006 | Do layered build artifacts work? | [0006](benchmarks/0006-layered-build-artifacts.md) |
+| 0007 | Does a workspace behave like a normal filesystem? | [0007](benchmarks/0007-conformance.md) |
+| 0008 | Should an agent's base follow `main` while it works? | [0008](benchmarks/0008-stale-bases.md) |
+| 0009 | How many agents fit on one machine, and do per-agent limits help? | [0009](benchmarks/0009-density.md) |
 
 ## Plan
 

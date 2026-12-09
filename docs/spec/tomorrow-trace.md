@@ -1,18 +1,18 @@
-# tomorrow-trace — brouillon v0
+# tomorrow-trace — draft v0
 
-Ce format décrit la provenance d'un changeset produit par un agent. Il ne dépend d'aucun VCS.
+This format describes the provenance of a changeset produced by an agent. It depends on no VCS.
 
-## Version minimale : trailers Git
+## Minimal version: Git trailers
 
 ```
-Trace-Task: <id-tâche>            # backlog, issue, URL
-Trace-Agent: tomorrow-code/0.4.1  # outil/version
+Trace-Task: <task-id>             # backlog, issue, URL
+Trace-Agent: tomorrow-code/0.4.1  # tool/version
 Trace-Model: claude-opus-5-5
-Trace-Session: <id-session>       # permet de rejouer le transcript
-Trace-Verify: pass sha256:<hash>  # résultat et empreinte du rapport de vérification
+Trace-Session: <session-id>       # allows replaying the transcript
+Trace-Verify: pass sha256:<hash>  # result and hash of the verification report
 ```
 
-## Version complète : notes Git (`refs/notes/trace`) ou métadonnées jj, en JSON
+## Full version: Git notes (`refs/notes/trace`) or jj metadata, as JSON
 
 ```json
 {
@@ -30,16 +30,15 @@ Trace-Verify: pass sha256:<hash>  # résultat et empreinte du rapport de vérifi
 }
 ```
 
-## Règles
+## Rules
 
-- Un changeset correspond à une tâche. Plusieurs changesets peuvent porter la même tâche.
-- Les prompts et transcripts sont référencés par leur empreinte et ne sont jamais inclus en clair : ils
-  peuvent contenir des secrets.
-- Un changeset sans `verify` réussi ne peut pas entrer dans la file de merge.
+- One changeset maps to one task. Several changesets can carry the same task.
+- Prompts and transcripts are referenced by their hash and never included in clear text: they can
+  contain secrets.
+- A changeset without a passing `verify` cannot enter the merge queue.
 
-## Décisions v0
+## v0 decisions
 
-- Signature optionnelle (champ `sig`, clé SSH).
-- Transcripts locaux, référencés par URI et empreinte, avec export possible vers un bucket.
-- Changeset mixte : liste `contributors[]` avec attribution par hunk, remplie par le démon.
-
+- Optional signature (`sig` field, SSH key).
+- Local transcripts, referenced by URI and hash, with optional export to a bucket.
+- Mixed changeset: `contributors[]` list with per-hunk attribution, filled in by the daemon.

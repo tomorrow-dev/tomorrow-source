@@ -65,20 +65,20 @@ others only speed things up: they compute the verification scope and share build
 
 All measurements come from one Linux machine with 16 cores, at most 25 workspaces, and simulated agents that replay
 the real commit history of [Tomorrow Code](https://github.com/tomorrow-dev/tomorrow-code). Each configuration was run
-once, so treat differences under about 10% as noise. The notes are in French for now.
+once, so treat differences under about 10% as noise.
 
 | Finding | Result | Details |
 |---------|--------|---------|
 | A workspace is almost free | 2 to 110 ms to create instead of 0.3 to 2.3 s for a Git worktree; 4 KB of disk instead of 29 MB; no daemon with overlayfs, 3.5 MB of RAM with the FUSE prototype | [bench 0001](docs/benchmarks/0001-fuse-vs-worktrees.md) |
 | Builds are not slower | Same `cargo check` time inside a workspace | [bench 0001](docs/benchmarks/0001-fuse-vs-worktrees.md) |
-| **Throughput is decided by the merge queue** | Doubling the number of agents changes nothing on its own; adaptive batches integrate **2.2×** more changes per minute than one-by-one verification, with real compilation | [bench 0002](docs/benchmarks/0002-simulation.md), [bench 0003](docs/benchmarks/0003-vraie-verification.md) |
-| Broken changes are isolated | Bisection rejects the change that breaks the build and integrates the rest | [bench 0003](docs/benchmarks/0003-vraie-verification.md) |
+| **Throughput is decided by the merge queue** | Doubling the number of agents changes nothing on its own; adaptive batches integrate **2.2×** more changes per minute than one-by-one verification, with real compilation | [bench 0002](docs/benchmarks/0002-simulation.md), [bench 0003](docs/benchmarks/0003-real-verification.md) |
+| Broken changes are isolated | Bisection rejects the change that breaks the build and integrates the rest | [bench 0003](docs/benchmarks/0003-real-verification.md) |
 | Shared build caches pay off, on one condition | A shared build directory uses 4× less CPU and rebuilds in 0.8 s, **if every agent sees its code at the same path** | [bench 0004](docs/benchmarks/0004-cache-build.md) |
-| Layered build artifacts work | Each agent gets a write layer over one warm, shared build output: 3 agents recompile their own change in 24 s with 26 s of CPU and 20 MB of disk in total, instead of 146 s, 550 s and 1,080 MB with one build directory each | [bench 0006](docs/benchmarks/0006-artefacts-en-couches.md) |
-| Moving an agent's base forward pays off | Refreshing the workspace base while the agent works, when `main` did not touch its files: every task lands (16/16 instead of 14/16) and wasted attempts drop from 8 to 5 on average, at no throughput cost | [bench 0008](docs/benchmarks/0008-base-perimee.md) |
-| Agents share a machine fairly | Per-agent cgroups (1 core, 1 GiB, no root) cost nothing and cut the p95 build latency by a third at 8 agents; an agent that builds needs about 1 core and 0.5 GB | [bench 0009](docs/benchmarks/0009-densite.md) |
-| Workspaces behave like a normal filesystem | 23 of 24 behaviours identical to a normal clone (locks, mmap, SQLite WAL, inotify, sockets, hard links, xattrs, Git…); renaming a directory that comes from the base fails without privileges; `ws.sh switch` moves the workspace to FUSE, keeping its changes, and `git mv` then works | [bench 0007](docs/benchmarks/0007-conformite.md) |
-| Any ecosystem behaves as in a normal checkout | TypeScript (npm, pnpm), Go, C, C++, Python and PHP; up to 20,000 artifact files per workspace, none of them in the changeset | [bench 0005](docs/benchmarks/0005-multi-langages.md) |
+| Layered build artifacts work | Each agent gets a write layer over one warm, shared build output: 3 agents recompile their own change in 24 s with 26 s of CPU and 20 MB of disk in total, instead of 146 s, 550 s and 1,080 MB with one build directory each | [bench 0006](docs/benchmarks/0006-layered-build-artifacts.md) |
+| Moving an agent's base forward pays off | Refreshing the workspace base while the agent works, when `main` did not touch its files: every task lands (16/16 instead of 14/16) and wasted attempts drop from 8 to 5 on average, at no throughput cost | [bench 0008](docs/benchmarks/0008-stale-bases.md) |
+| Agents share a machine fairly | Per-agent cgroups (1 core, 1 GiB, no root) cost nothing and cut the p95 build latency by a third at 8 agents; an agent that builds needs about 1 core and 0.5 GB | [bench 0009](docs/benchmarks/0009-density.md) |
+| Workspaces behave like a normal filesystem | 23 of 24 behaviours identical to a normal clone (locks, mmap, SQLite WAL, inotify, sockets, hard links, xattrs, Git…); renaming a directory that comes from the base fails without privileges; `ws.sh switch` moves the workspace to FUSE, keeping its changes, and `git mv` then works | [bench 0007](docs/benchmarks/0007-conformance.md) |
+| Any ecosystem behaves as in a normal checkout | TypeScript (npm, pnpm, Bun), Go, C, C++, Python, PHP, Zig and Perl; up to 20,000 artifact files per workspace, none of them in the changeset | [bench 0005](docs/benchmarks/0005-ecosystems.md) |
 
 ## What is still open
 
