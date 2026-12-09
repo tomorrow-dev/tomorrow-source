@@ -1,101 +1,98 @@
 ---
 id: 0002
-title: Un démon en couches, à la Scion — file d'intégration d'abord, overlayfs par défaut, Git comme premier stockage
+title: A layered daemon, Scion-style — merge queue first, overlayfs by default, Git as the first storage
 status: proposed
-supersedes: "0001 (stockage jj-lib, FUSE au cœur du système, ordre de construction)"
+supersedes: "0001 (jj-lib storage, FUSE at the core of the system, build order)"
 ---
 
 ## Context
 
-Les benchs 0001 et 0002 (`docs/benchmarks/`) montrent :
-- **Le débit est limité par la file d'intégration.** Les lots de 4 donnent +50 à 90 % de merges par
-  minute, alors que doubler le nombre d'agents ne fait rien gagner.
-- **overlayfs (user namespace, option `volatile`) fait aussi bien que tsrc-fs (FUSE).** Les deux
-  coûtent 4 à 15 fois moins cher à gérer que les worktrees Git.
-- **Un démon qui voit les écritures** reste nécessaire pour détecter les conflits tôt, remplir la
-  provenance au fil de l'eau et contrôler les droits par dossier. C'est le modèle de Scion.
+Benchmarks 0001 and 0002 (`docs/benchmarks/`) show:
+- **Throughput is limited by the merge queue.** Batches of 4 give +50 to 90 % merges per minute,
+  while doubling the number of agents gains nothing.
+- **overlayfs (user namespace, `volatile` option) does as well as tsrc-fs (FUSE).** Both cost 4 to
+  15 times less to manage than Git worktrees.
+- **A daemon that sees writes** is still needed to detect conflicts early, fill in provenance as
+  work happens and enforce per-directory permissions. This is the Scion model.
 
 ## Decision
 
-`tomorrow-source` est un démon par machine, en Rust, organisé en couches remplaçables.
+`tomorrow-source` is one daemon per machine, in Rust, organised in pluggable layers.
 
-| Crate | Rôle | Implémentation initiale | Plus tard |
+| Crate | Role | Initial implementation | Later |
 |-------|------|-------------------------|-----------|
-| `tsrc-store` | objets, changesets, refs | objets Git (`gix`) derrière un trait | stockage natif adressé par contenu, avec journal d'opérations |
-| `tsrc-ws` | espaces de travail des agents | overlayfs (user namespace, `volatile`) et snapshot incrémental partagé | tsrc-fs (FUSE) en option, avec le même trait |
-| `tsrc-queue` | file d'intégration | lots adaptatifs, bisection, vérification limitée aux paquets touchés | intégration spéculative |
-| `tsrc-daemon` | orchestration, journal, MCP, CLI `tsrc` | une machine | démon par nœud, cache partagé, serveur central |
+| `tsrc-store` | objects, changesets, refs | Git objects (`gix`) behind a trait | native content-addressed storage, with operation log |
+| `tsrc-ws` | agent workspaces | overlayfs (user namespace, `volatile`) and shared incremental snapshot | tsrc-fs (FUSE) as an option, behind the same trait |
+| `tsrc-queue` | merge queue | adaptive batches, bisection, verification limited to touched packages | speculative merging |
+| `tsrc-daemon` | orchestration, log, MCP, `tsrc` CLI | one machine | daemon per node, shared cache, central server |
 
-- **Journal d'opérations dès le départ.** Chaque opération (création ou suppression d'un espace,
-  soumission, intégration) est écrite sur disque avant d'être exécutée et rejouée au redémarrage.
-  C'est aussi l'amorce du stockage natif.
-- **Changeset :** un commit sur la base de l'agent. Pour les modes à couche, seuls les fichiers
-  modifiés sont hachés. L'intégration se fait par fusion 3-way (cherry-pick).
-- **Vérification :** `tsrc.toml` dans le dépôt déclare la commande de vérification et la règle qui
-  relie les fichiers modifiés au périmètre à vérifier. Cargo est reconnu automatiquement.
-- **Git ne reste qu'à la frontière** à terme : import et export vers GitHub.
+- **Operation log from the start.** Each operation (workspace creation or deletion, submission,
+  merge) is written to disk before it runs and replayed on restart. It is also the seed of the
+  native storage.
+- **Changeset:** a commit on the agent's base. For layered modes, only modified files are hashed.
+  Merging is a 3-way merge (cherry-pick).
+- **Verification:** `tsrc.toml` in the repository declares the verification command and the rule
+  that maps modified files to the scope to verify. Cargo is detected automatically.
+- **Git only stays at the boundary** in the end: import and export to GitHub.
 
-**Ordre de construction :**
+**Build order:**
 1. `tsrc-queue`
 2. `tsrc-ws` (overlayfs)
-3. `tsrc-daemon` (journal, CLI)
-4. MCP et `tomorrow-trace`
-5. tsrc-fs en option (détection précoce des conflits)
-6. stockage natif
-7. plusieurs machines
+3. `tsrc-daemon` (log, CLI)
+4. MCP and `tomorrow-trace`
+5. tsrc-fs as an option (early conflict detection)
+6. native storage
+7. several machines
 
-**Renommage d'un dossier de la base (bench 0007) :** en overlayfs non privilégié, le noyau interdit
-`redirect_dir`, donc `git mv dossier` échoue (`EXDEV`). Décision : **hybride**. Les espaces restent en
-overlayfs par défaut ; un espace qui a besoin de ce renommage bascule sur tsrc-fs (FUSE), qui le
-gère. On mesure d'abord combien de tâches réelles renomment un dossier. Un démon privilégié
-(`redirect_dir=on`) reste possible pour les installations qui acceptent un composant root.
+**Renaming a base directory (bench 0007):** in unprivileged overlayfs, the kernel forbids
+`redirect_dir`, so `git mv dir` fails (`EXDEV`). Decision: **hybrid**. Workspaces stay on overlayfs
+by default; a workspace that needs this rename switches to tsrc-fs (FUSE), which handles it. We first
+measure how many real tasks rename a directory. A privileged daemon (`redirect_dir=on`) remains
+possible for installations that accept a root component.
 
-**Tout type de projet :** le socle ne dépend d'aucun langage.
-- Les espaces opèrent au niveau des fichiers.
-- Le changeset respecte le `.gitignore` : les artefacts de build n'en font jamais partie.
-- La vérification lance la commande déclarée dans `tsrc.toml` ; par défaut, elle porte sur tout le
-  projet.
-- Des adaptateurs par écosystème (Cargo, Go, workspaces pnpm/npm/yarn, puis Composer, CMake,
-  MSBuild…) ne sont que des optimisations : périmètre de vérification calculé automatiquement et
-  caches partagés (sccache/ccache, `GOCACHE`, stockage pnpm, cache Composer, NuGet).
-- **Universalité par conception, sans exception de langage.** tomorrow-source ne connaît que des
-  fichiers POSIX, une commande déclarée et Git. La compatibilité se garantit par **comportement
-  d'outil** et non par langage. Une suite de conformité, lancée dans un espace, couvre :
-  - la présence d'un `.git` dans l'espace ;
-  - les liens physiques et le rename atomique ;
-  - la surveillance de fichiers (inotify/fanotify) ;
-  - les verrous, mmap, sockets et FIFO ;
-  - les chemins absolus (espace monté à un chemin fixe, `/work`) ;
-  - l'utilisateur réel plutôt que root dans le namespace ;
-  - les xattrs, ACL et permissions ;
-  - les gros fichiers et Git LFS.
+**Any kind of project:** the core depends on no language.
+- Workspaces work at file level.
+- The changeset follows `.gitignore`: build artifacts are never part of it.
+- Verification runs the command declared in `tsrc.toml`; by default, it covers the whole project.
+- Per-ecosystem adapters (Cargo, Go, pnpm/npm/yarn workspaces, then Composer, CMake, MSBuild…) are
+  only optimisations: automatically computed verification scope and shared caches (sccache/ccache,
+  `GOCACHE`, pnpm store, Composer cache, NuGet).
+- **Universal by design, with no language exception.** tomorrow-source only knows POSIX files, a
+  declared command and Git. Compatibility is guaranteed by **tool behaviour**, not by language. A
+  conformance suite, run inside a workspace, covers:
+  - the presence of a `.git` in the workspace;
+  - hard links and atomic rename;
+  - file watching (inotify/fanotify);
+  - locks, mmap, sockets and FIFOs;
+  - absolute paths (workspace mounted at a fixed path, `/work`);
+  - the real user rather than root in the namespace;
+  - xattrs, ACLs and permissions;
+  - large files and Git LFS.
 
-  Les dépôts open source multi-langages ne servent qu'à confirmer en pratique.
+  Open source multi-language repositories only serve as practical confirmation.
 
-**Périmètre et intégrations :**
-- **tomorrow-code :** aucune intégration pour l'instant, pour ne pas retarder ce produit. Une fois que
-  tomorrow-source aura fait ses preuves, il deviendra une option native de tomorrow-code (en
-  remplacement de `tmrw-worktree`).
-- **GitHub :** la file vérifie puis pousse directement sur `main`. Pour les dépôts protégés, une
-  option ouvre plutôt une PR par lot, avec la provenance dans la description.
-- **Relecture humaine :** après intégration, regroupée par tâche, avec annulation par le journal
-  d'opérations. Les dossiers déclarés sensibles dans `tsrc.toml` exigent une approbation avant
-  l'intégration.
+**Scope and integrations:**
+- **tomorrow-code:** no integration for now, so as not to delay that product. Once tomorrow-source
+  has proven itself, it will become a native option of tomorrow-code (replacing `tmrw-worktree`).
+- **GitHub:** the queue verifies then pushes directly to `main`. For protected repositories, an
+  option opens one PR per batch instead, with provenance in the description.
+- **Human review:** after merging, grouped by task, with undo through the operation log. Directories
+  declared sensitive in `tsrc.toml` require approval before merging.
 
 ## Alternatives considered
 
-- **FUSE comme seul mode d'espace :** pas plus rapide qu'overlayfs, et plus de code. Gardé en option.
-- **jj-lib :** les mesures ne montrent pas de besoin, et son API n'est pas stable.
-- **Stockage natif dès le départ :** plus de code avant d'apporter de la valeur ; Git suffit tant
-  qu'il n'est pas le facteur limitant.
-- **Lots fixes :** plus simple, mais mal adapté quand le taux d'échec varie.
-- **Intégration spéculative dès le départ :** le plus rapide, mais demande trop de processeur pour la
-  cible d'une seule machine.
+- **FUSE as the only workspace mode:** no faster than overlayfs, and more code. Kept as an option.
+- **jj-lib:** the measurements show no need for it, and its API is not stable.
+- **Native storage from the start:** more code before delivering value; Git is enough as long as it
+  is not the limiting factor.
+- **Fixed batches:** simpler, but poorly suited when the failure rate varies.
+- **Speculative merging from the start:** the fastest, but needs too much CPU for the single-machine
+  target.
 
 ## Consequences
 
-- Linux seulement (user namespaces, overlayfs).
-- L'interface des espaces doit offrir les mêmes garanties (couche = changeset, suppressions
-  comprises) en overlayfs et en FUSE : le test `bench/fs-test.sh` sera généralisé aux deux modes.
-- Prochaine validation : la simulation avec une vraie vérification (`cargo check`) et 8 agents, à
-  priorité minimale, en comparant lots fixes et lots adaptatifs.
+- Linux only (user namespaces, overlayfs).
+- The workspace interface must offer the same guarantees (layer = changeset, deletions included) on
+  overlayfs and FUSE: the `bench/fs-test.sh` test will be generalised to both modes.
+- Next validation: the simulation with real verification (`cargo check`) and 8 agents, at minimum
+  priority, comparing fixed and adaptive batches.

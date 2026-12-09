@@ -1,51 +1,42 @@
 # Backlog
 
-Référence : ADR 0002. Fait : benchs 0001 (FUSE contre worktrees) et 0002 (simulation de bout en bout).
+Reference: [ADR 0002](internal/adr/0002-layered-daemon-overlay-first-merge-queue.md). Rule for every test with real
+agents: they run through a subscription via the agent's CLI, never through an API key.
 
-1. ~~**Simulation avec vraie vérification**~~ fait (`docs/benchmarks/0003-vraie-verification.md`, lots adaptatifs ×2,2).   : `sim.py --verify check`, 8 agents, priorité minimale ;
-   comparer les lots fixes (1, 4) et les lots adaptatifs (à ajouter à sim.py).
-1c. ~~**Cache de compilation partagé**~~ fait (`docs/benchmarks/0004-cache-build.md`). Suite : même chemin `/work` pour tous les agents, et artefacts en couches.
-    Initial : : sccache contre un dossier `target` copy-on-write par agent,
-    8 agents qui compilent réellement (processeur, disque, temps).
-1d. ~~**Base périmée**~~ fait (`docs/benchmarks/0008-base-perimee.md`) : la mise à jour automatique
-    supprime les abandons (16/16) et divise le travail perdu par deux ; à intégrer au démon.
-    Initial : **Base périmée** : gain d'une mise à jour automatique de la base d'un agent quand les fichiers
-    modifiés ne le concernent pas.
-1e. ~~**Densité et cgroups**~~ fait (`docs/benchmarks/0009-densite.md`) : ~1 cœur et 0,5 Go par agent qui
-    compile ; les limites par cgroup stabilisent la latence (p95 −33 % à 8 agents).
-    Initial : **Densité et cgroups** : nombre d'agents réels qui tiennent sur la machine, limites de processeur
-    et de mémoire par agent.
-1f. ~~**Compatibilité multi-langages**~~ fait (`docs/benchmarks/0005-multi-langages.md`, 7 écosystèmes, aucune différence).   (`bench/polyglot.sh`) : installation et build/tests dans un espace
-    overlayfs contre un clone normal, sur des dépôts open source (pnpm+turbo, npm, Laravel, Go,
-    C/CMake, C++, Python). Vérifier aussi que le changeset reste vide après un build (artefacts
-    ignorés). C# : installer dotnet ; C : installer ccache.
-1g. ~~Changeset qui respecte le `.gitignore`~~ fait dans `sim.py` (`drop_ignored`).
-1h. ~~**Suite de conformité par comportement**~~ faite (`docs/benchmarks/0007-conformite.md`) : 23/24 ;
-    le renommage d'un dossier de la base échoue (`git mv`). Décision : hybride (ADR 0002) ;
-    bascule faite (`ws.sh switch`, `git mv` d'un dossier vérifié) ; reste : la déclencher automatiquement
-    et mesurer la fréquence de ces renommages sur de vraies tâches.
-    Initial : **Suite de conformité par comportement** (universelle, tous langages) : sous-ensemble de
-    pjdfstest et xfstests, plus des tests ciblés (liens physiques, rename, inotify, verrous, mmap,
-    sockets, FIFO, xattrs, ACL, bit exécutable, gros fichiers) dans un espace overlayfs.
-1i. ~~**`.git` dans chaque espace**~~ fait (`bench/ws.sh`) ; artefacts en couches validés en Rust
-    (`docs/benchmarks/0006-artefacts-en-couches.md`). Reste : node_modules, C/C++, fréquence de la base chaude.
-    Initial : **`.git` dans chaque espace**, pointant vers le stockage d'objets partagé, sans checkout ;
-    utilisateur réel mappé (pas root) ; espace monté sur `/work`.
-1j. Étendre l'échantillon multi-langages : Java/Kotlin (Gradle), C#, Ruby, Elixir, Haskell, OCaml,
-    Zig, Swift, Dart.
+## Next
 
-Règle pour tous les tests avec de vrais agents : passer par un abonnement via la CLI de l'agent,
-jamais par une clé API.
+1. **Real agents** (`bench/real_agents.py`): plain Git worktrees against tomorrow-source workspaces and merge
+   queue, on more-itertools. A pilot (2 agents × 2 tasks per mode), then the series (4 agents × 8 tasks).
+2. **More ecosystems**: 10 validated (bench 0005). Not testable on this machine: Java (JDK 8 too old), Gradle/Kotlin,
+   C# (dotnet), Ruby, Elixir, Haskell, OCaml, Swift, Dart.
+3. **Directory renames**: trigger `ws.sh switch` automatically, and measure how often real tasks need it.
+4. **Layered build artifacts beyond Rust**: `node_modules` and a C/C++ build; how often to rebuild the warm base.
 
-1k. **Traduire en anglais** les ADR, la spec et les notes de bench avant de rendre le dépôt public
-    (le README l'est déjà).
+## Build
 
-2. Squelette du workspace Cargo : `tsrc-store`, `tsrc-ws`, `tsrc-queue`, `tsrc-daemon`.
-3. `tsrc-queue` : lots adaptatifs, bisection, `tsrc.toml` (commande et périmètre, Cargo reconnu
-   automatiquement).
-4. `tsrc-ws` overlayfs : user namespace, `volatile`, snapshot incrémental partagé ; `fs-test.sh`
-   généralisé aux deux modes.
-5. `tsrc-daemon` : journal d'opérations, reprise après crash, CLI `tsrc`.
-6. Serveur MCP et crate `tomorrow-trace`.
-7. tsrc-fs en option : cache LRU des descripteurs, multithread, détection précoce des conflits.
-8. Stockage natif, puis plusieurs machines.
+5. Cargo workspace skeleton: `tsrc-store`, `tsrc-ws`, `tsrc-queue`, `tsrc-daemon`.
+6. `tsrc-queue`: adaptive batches, bisection, `tsrc.toml` (command and scope, Cargo detected automatically).
+7. `tsrc-ws`: overlayfs in a user namespace, `volatile`, same path for every agent, real user, `.git` sharing the
+   object store, layered build artifacts, base refresh, switch to tsrc-fs; `fs-test.sh` and the conformance suite
+   on both modes.
+8. `tsrc-daemon`: operation log, crash recovery, per-agent cgroups, `tsrc` CLI.
+9. MCP server and `tomorrow-trace` crate.
+10. tsrc-fs as an option: LRU cache of descriptors, multithreaded, early conflict detection.
+11. Native storage, then several machines.
+
+## Done
+
+| Item | Result |
+|------|--------|
+| FUSE workspaces against Git worktrees | [bench 0001](benchmarks/0001-fuse-vs-worktrees.md) |
+| End-to-end simulation | [bench 0002](benchmarks/0002-simulation.md): the merge queue is the bottleneck |
+| Real verification, adaptive batches | [bench 0003](benchmarks/0003-real-verification.md): ×2.2 over one by one |
+| Shared build caches | [bench 0004](benchmarks/0004-cache-build.md): same path for every agent is the key |
+| Ecosystems in a workspace | [bench 0005](benchmarks/0005-ecosystems.md): 7 ecosystems, no difference |
+| Layered build artifacts (Rust) | [bench 0006](benchmarks/0006-layered-build-artifacts.md): 6× faster, 54× less disk |
+| Behaviour conformance suite | [bench 0007](benchmarks/0007-conformance.md): 23/24; directory rename handled by `ws.sh switch` |
+| Stale bases | [bench 0008](benchmarks/0008-stale-bases.md): every task lands, wasted attempts −40% |
+| Density and per-agent cgroups | [bench 0009](benchmarks/0009-density.md): ~1 core and 0.5 GB per building agent |
+| Changeset follows `.gitignore` | `sim.py` (`drop_ignored`) |
+| Universal workspace: real `.git`, real user, fixed path | `bench/ws.sh` |
+| Docs in English | ADRs, spec and benchmark notes |

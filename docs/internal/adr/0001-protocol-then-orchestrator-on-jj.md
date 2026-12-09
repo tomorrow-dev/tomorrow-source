@@ -1,99 +1,95 @@
 ---
 id: 0001
-title: tomorrow-source — sortir Git du chemin critique des agents (démon + FUSE + jj-lib, protocole tomorrow-trace)
+title: tomorrow-source — take Git out of the agents' critical path (daemon + FUSE + jj-lib, tomorrow-trace protocol)
 status: superseded-in-part by 0002
 ---
 
 ## Context
 
-Objectif : rendre le plus productifs possible des agents de code qui travaillent en même temps, en
-retirant la lourdeur de Git. Git a été conçu pour des humains qui font peu de commits sur des copies
-locales complètes. Avec N agents, chaque agent doit faire son propre checkout, son build, son
-rebase et gérer ses conflits, et le coût augmente à peu près en N fois la taille du dépôt.
+Goal: make coding agents that work at the same time as productive as possible by removing the weight
+of Git. Git was designed for humans who make few commits on full local copies. With N agents, each
+agent has to do its own checkout, its own build, its own rebase and handle its own conflicts, and the
+cost grows roughly as N times the size of the repository.
 
-Scion (Anthropic, oct. 2026) traite ce problème côté serveur pour un monorepo géant, mais n'est pas
-publié. Jujutsu (jj-lib, Rust, Apache-2.0) apporte un modèle adapté : change IDs stables, conflits
-enregistrés dans les changements, journal d'opérations et stockage remplaçable. Aucun outil open
-source ne couvre l'orchestration multi-agents ni la provenance.
+Scion (Anthropic, Oct. 2026) tackles this problem on the server side for a giant monorepo, but it is
+not published. Jujutsu (jj-lib, Rust, Apache-2.0) brings a suitable model: stable change IDs,
+conflicts recorded in changes, an operation log and pluggable storage. No open source tool covers
+multi-agent orchestration or provenance.
 
-**Métrique principale :** nombre de changesets vérifiés et intégrés par heure et par dépôt.
-**Métriques secondaires :**
-- temps de création d'un espace de travail ;
-- part du travail des agents perdue en conflits ou en rejets ;
-- coût en CPU et en disque par agent.
+**Main metric:** number of verified and merged changesets per hour and per repository.
+**Secondary metrics:**
+- time to create a workspace;
+- share of agent work lost to conflicts or rejections;
+- CPU and disk cost per agent.
 
 ## Decision
 
-`tomorrow-source` est un démon et une CLI en Rust, publiés sous Apache-2.0. Le dépôt reste privé
-jusqu'au jalon 1.
+`tomorrow-source` is a daemon and a CLI in Rust, released under Apache-2.0. The repository stays
+private until milestone 1.
 
-1. **Les agents ne voient pas Git.** Le démon fournit à chaque agent un système de fichiers FUSE :
-   - les fichiers sont chargés à la lecture, à partir d'un snapshot partagé ;
-   - chaque agent a sa propre couche d'écriture ;
-   - un espace de travail se crée en quelques millisecondes.
+1. **Agents do not see Git.** The daemon gives each agent a FUSE file system:
+   - files are loaded on read, from a shared snapshot;
+   - each agent has its own write layer;
+   - a workspace is created in a few milliseconds.
 
-   Les écritures construisent le changeset au fil de l'eau. Il n'y a ni `add`, ni `commit`, ni
-   `checkout` côté agent.
-2. **Le modèle VCS vient de jj-lib, isolé derrière un trait**, avec une version fixée.
-   - Au jalon 1, le stockage reste Git.
-   - Ensuite, un stockage natif (contenu adressé par empreinte, journal où l'on ne fait qu'ajouter)
-     remplacera Git.
-   - Git ne reste qu'à la frontière : synchronisation avec GitHub au moment de publier.
-3. **Détection précoce des conflits.** Le démon voit en direct les écritures qui se chevauchent entre
-   agents (même fichier, même symbole). Il prévient les agents concernés ou met l'un d'eux en
-   attente avant que le travail ne diverge.
-4. **File de merge dans le démon.**
-   - Rebase en mémoire.
-   - La commande de vérification du projet est relancée sur le résultat après rebase, par lots, avec
-     bisection en cas d'échec.
-   - Un conflit enregistré est renvoyé à l'agent d'origine avec le contexte ; un humain n'intervient
-     qu'après N échecs.
-5. **Builds :** un cache partagé, adressé par contenu (sccache et cache d'actions). Un agent ne
-   recompile que ce que son diff touche.
-6. **Provenance (protocole `tomorrow-trace`, `docs/spec/tomorrow-trace.md`) :**
-   - chaque changeset porte sa tâche, son agent, son modèle, son prompt et ses vérifications, avec
-     une contribution par hunk pour les changesets mixtes humain et agent ;
-   - signature optionnelle en v0 (clé SSH) ;
-   - les transcripts restent en local et ne sont référencés que par leur empreinte ;
-   - le démon remplit ces données lui-même, puisque toutes les écritures passent par lui.
-7. **Revue** regroupée par tâche, à partir des traces.
-8. **Interface :** un serveur MCP, indépendant de l'agent utilisé, et une CLI `tsrc` pour les humains
-   et les scripts. Les alertes de conflit sont poussées par MCP. Une intégration native dans
-   tomorrow-code viendra plus tard.
-9. **Périmètre :** le démon accepte des tâches mais ne les distribue pas. Il expose les zones
-   « chaudes » (où plusieurs agents écrivent) pour qu'un ordonnanceur externe les évite.
-10. **Chevauchements :** détection au niveau du fichier au jalon 1, puis au niveau du symbole
-    (tree-sitter).
+   Writes build the changeset as they happen. There is no `add`, `commit` or `checkout` on the
+   agent side.
+2. **The VCS model comes from jj-lib, isolated behind a trait**, with a pinned version.
+   - At milestone 1, storage stays Git.
+   - Later, a native storage (content addressed by hash, append-only log) will replace Git.
+   - Git only stays at the boundary: sync with GitHub at publish time.
+3. **Early conflict detection.** The daemon sees overlapping writes between agents live (same file,
+   same symbol). It warns the agents involved or puts one of them on hold before the work diverges.
+4. **Merge queue in the daemon.**
+   - In-memory rebase.
+   - The project's verification command is rerun on the rebased result, in batches, with bisection
+     on failure.
+   - A recorded conflict is sent back to the original agent with context; a human only steps in
+     after N failures.
+5. **Builds:** a shared, content-addressed cache (sccache and action cache). An agent only recompiles
+   what its diff touches.
+6. **Provenance (`tomorrow-trace` protocol, `docs/spec/tomorrow-trace.md`):**
+   - each changeset carries its task, agent, model, prompt and checks, with a per-hunk attribution
+     for mixed human and agent changesets;
+   - optional signature in v0 (SSH key);
+   - transcripts stay local and are only referenced by their hash;
+   - the daemon fills in this data itself, since every write goes through it.
+7. **Review** grouped by task, from the traces.
+8. **Interface:** an MCP server, independent of the agent used, and a `tsrc` CLI for humans and
+   scripts. Conflict alerts are pushed over MCP. A native integration in tomorrow-code will come
+   later.
+9. **Scope:** the daemon accepts tasks but does not dispatch them. It exposes "hot" areas (where
+   several agents write) so that an external scheduler can avoid them.
+10. **Overlaps:** detection at file level at milestone 1, then at symbol level (tree-sitter).
 
-**Jalon 1 (Linux, une machine de dev) :**
-- 50 agents tomorrow-code sur le dépôt tomorrow-code ;
-- un espace de travail créé en moins d'une seconde ;
-- merges automatiques vérifiés ;
-- provenance consultable ;
-- la métrique principale mesurée et comparée à 50 worktrees Git.
+**Milestone 1 (Linux, one dev machine):**
+- 50 tomorrow-code agents on the tomorrow-code repository;
+- a workspace created in under one second;
+- verified automatic merges;
+- queryable provenance;
+- the main metric measured and compared with 50 Git worktrees.
 
-**Cible :** plus de 1000 agents répartis sur plusieurs machines, grâce à un démon par nœud, un cache
-régional et un serveur qui fait foi, sur le modèle de Scion. L'architecture doit le permettre sans
-réécriture.
+**Target:** more than 1000 agents spread over several machines, with one daemon per node, a regional
+cache and an authoritative server, on the Scion model. The architecture must allow this without a
+rewrite.
 
 ## Alternatives considered
 
-- **Worktrees Git avec un script autour :** l'historique est partagé, mais il reste N checkouts, N
-  builds, et des conflits découverts trop tard. C'est la référence à battre.
-- **overlayfs plutôt que FUSE :** plus simple, mais sans visibilité fine sur les écritures, donc ni
-  détection précoce ni provenance automatique.
-- **API fichiers sans système de fichiers :** très léger, mais le shell et les builds ne voient pas le
-  code.
-- **Nouveau VCS complet sur gix :** des mois pour refaire le modèle de jj. Le stockage natif derrière
-  jj-lib apporte le même gain sans ce coût.
-- **Extension de jj uniquement :** ne résout pas la lourdeur des checkouts et des builds.
-- **Distribué dès le départ :** prématuré avant d'avoir mesuré sur une seule machine.
+- **Git worktrees with a script around them:** history is shared, but there are still N checkouts,
+  N builds, and conflicts found too late. This is the baseline to beat.
+- **overlayfs instead of FUSE:** simpler, but no fine-grained view of writes, so neither early
+  detection nor automatic provenance.
+- **File API without a file system:** very light, but the shell and builds do not see the code.
+- **New full VCS on gix:** months to rebuild jj's model. Native storage behind jj-lib brings the same
+  gain without that cost.
+- **jj extension only:** does not solve the weight of checkouts and builds.
+- **Distributed from the start:** premature before measuring on a single machine.
 
 ## Consequences
 
-- Le démon devient un point de défaillance unique pour les agents : le journal d'opérations doit
-  permettre une reprise après crash.
-- FUSE impose Linux au jalon 1 ; macOS (FSKit ou macFUSE) est repoussé.
-- L'API de jj-lib n'est pas stable : le trait et la version fixée absorbent les changements.
-- Les performances de FUSE avec des builds intensifs sont à mesurer dès le début (prototype de
-  benchmark avant tout le reste).
+- The daemon becomes a single point of failure for agents: the operation log must allow recovery
+  after a crash.
+- FUSE ties milestone 1 to Linux; macOS (FSKit or macFUSE) is postponed.
+- The jj-lib API is not stable: the trait and the pinned version absorb the changes.
+- FUSE performance under heavy builds must be measured from the start (benchmark prototype before
+  everything else).
