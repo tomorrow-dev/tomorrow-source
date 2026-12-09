@@ -24,6 +24,7 @@ Tomorrow Source is a research preview: the documentation is the architecture, th
 | 0008 | Should an agent's base follow `main` while it works? | [0008](benchmarks/0008-stale-bases.md) |
 | 0009 | How many agents fit on one machine, and do per-agent limits help? | [0009](benchmarks/0009-density.md) |
 | 0010 | With real agents, does tomorrow-source beat plain Git worktrees? | [0010](benchmarks/0010-real-agents.md) |
+| 0011 | After the fixes, and against Git with `merge=union`? | [0011](benchmarks/0011-real-agents-sync-union.md) |
 
 ## Plan
 
