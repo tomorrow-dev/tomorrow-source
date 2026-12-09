@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use tsrc_ws::{DEFAULT_WORK, Layer, Workspace};
+use tsrc_ws::{DEFAULT_WORK, Layer, Refresh, Workspace};
 
 #[derive(Parser)]
 #[command(name = "tsrc", version, about = "Source control for fleets of coding agents")]
@@ -53,6 +53,9 @@ enum Ws {
     },
     /// Delete a workspace and everything it wrote.
     Destroy { dir: PathBuf },
+    /// Move a workspace onto a newer commit when it touched none of the files that changed; next run sees it.
+    /// Exits 1 when the base stays (overlap, or the agent has commits and should integrate instead).
+    Refresh { dir: PathBuf, repo: PathBuf, rev: String, snapshot: PathBuf },
     /// Move a workspace from overlayfs to FUSE, keeping its changes, so directories from the base can be renamed.
     Switch { dir: PathBuf },
 }
@@ -110,6 +113,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let code = Workspace::open(dir, work()).run(&all, &cmd, &fuse_binary()?)?;
             Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+        }
+        Ws::Refresh { dir, repo, rev, snapshot } => {
+            let r = Workspace::open(dir, work()).refresh(&repo, &rev, &snapshot)?;
+            let moved = matches!(r, Refresh::Moved { .. } | Refresh::UpToDate);
+            match r {
+                Refresh::Moved { from, to } => println!("MOVED {from} -> {to}"),
+                Refresh::UpToDate => println!("UP TO DATE"),
+                Refresh::HasCommits => println!("KEPT: the workspace has commits; integrate them instead"),
+                Refresh::Overlap { paths } => println!("KEPT: changed on both sides: {}", paths.join(", ")),
+            }
+            Ok(if moved { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         Ws::Switch { dir } => {
             Workspace::open(dir, work()).switch_to_fuse()?;

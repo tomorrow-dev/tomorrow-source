@@ -18,6 +18,7 @@
 //! ```
 
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::process::CommandExt;
@@ -208,6 +209,67 @@ impl Workspace {
         Ok(())
     }
 
+    /// Move the workspace onto a newer commit of the repository, keeping the agent's uncommitted changes, when no file
+    /// changed between the two commits is one the agent touched (bench 0008: every task lands, a third fewer wasted
+    /// attempts). Takes effect at the next `run`; a running command keeps the base it was mounted on.
+    ///
+    /// # Errors
+    /// If Git fails or the workspace metadata cannot be updated.
+    pub fn refresh(&self, repo: &Path, rev: &str, snapshot: &Path) -> Result<Refresh> {
+        let repo = fs::canonicalize(repo)?;
+        let gitdir = self.dir.join("git");
+        let old = self.base()?;
+        let new = git(&repo, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
+        if new == old {
+            return Ok(Refresh::UpToDate);
+        }
+        if git(&gitdir, &["rev-parse", "HEAD"])? != old {
+            return Ok(Refresh::HasCommits);
+        }
+        let mut touched = Vec::new();
+        touched_paths(&self.dir.join("u"), Path::new(""), &mut touched)?;
+        let changed = git(&repo, &["diff", "--name-only", "--no-renames", &old, &new])?;
+        let overlap: Vec<String> = changed
+            .lines()
+            .filter(|c| touched.iter().any(|t| Path::new(c).starts_with(t)))
+            .map(str::to_owned)
+            .collect();
+        if !overlap.is_empty() {
+            return Ok(Refresh::Overlap { paths: overlap });
+        }
+        if !snapshot.exists() {
+            extract_snapshot(&repo, &new, snapshot)?;
+        }
+        // The agent did not touch these paths, so their index entries are still those of `old`: point them at `new`
+        // (or drop them), and leave every other entry, the agent's staged work included, as it is.
+        let mut info = String::new();
+        let mut args = vec!["ls-tree", "-r", "--full-tree", new.as_str(), "--"];
+        args.extend(changed.lines());
+        let present = git(&repo, &args)?;
+        let mut kept = std::collections::HashSet::new();
+        for line in present.lines() {
+            let (meta, path) = line.split_once('\t').context("ls-tree output")?;
+            let mut f = meta.split(' ');
+            let (mode, sha) = (f.next().unwrap_or_default(), f.nth(1).unwrap_or_default());
+            writeln!(info, "{mode} {sha}\t{path}")?;
+            kept.insert(path);
+        }
+        for path in changed.lines().filter(|p| !kept.contains(p)) {
+            writeln!(info, "0 0000000000000000000000000000000000000000\t{path}")?;
+        }
+        let mut child = Command::new("git")
+            .env("GIT_DIR", &gitdir)
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        std::io::Write::write_all(&mut child.stdin.take().context("update-index stdin")?, info.as_bytes())?;
+        ensure!(child.wait()?.success(), "git update-index --index-info failed");
+        fs::write(gitdir.join("HEAD"), format!("{new}\n"))?;
+        fs::write(self.dir.join("lower"), format!("{}\n", fs::canonicalize(snapshot)?.display()))?;
+        fs::write(self.dir.join("sha"), format!("{new}\n"))?;
+        Ok(Refresh::Moved { from: old, to: new })
+    }
+
     /// Delete the workspace. The overlay workdir holds a mode-000 directory owned by the namespace's root, so the
     /// deletion runs in a user namespace where the real user is root.
     ///
@@ -219,6 +281,47 @@ impl Workspace {
         map_ids((uid, gid), ROOT)?;
         fs::remove_dir_all(&self.dir).with_context(|| format!("remove {}", self.dir.display()))
     }
+}
+
+/// The result of [`Workspace::refresh`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// The workspace now sits on `to`.
+    Moved { from: String, to: String },
+    /// Already on that commit.
+    UpToDate,
+    /// The agent has commits on its base: it should integrate (rebase) instead.
+    HasCommits,
+    /// These files changed on the new commit and the agent touched them: the base stays.
+    Overlap { paths: Vec<String> },
+}
+
+/// Paths the agent wrote, deleted or replaced, relative to the workspace root: every non-directory entry of the
+/// upper layer, whiteouts (overlayfs devices or tsrc-fs `.wh.` markers) as the path they hide, and opaque directories
+/// as a whole. `.git` is the workspace's own and is skipped.
+fn touched_paths(upper: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let dir = upper.join(rel);
+    if rel.as_os_str().is_empty() {
+        // The root is never opaque.
+    } else if xattr::get(&dir, OPAQUE)?.as_deref() == Some(b"y") {
+        out.push(rel.to_path_buf());
+        return Ok(());
+    }
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if rel.as_os_str().is_empty() && name == ".git" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            touched_paths(upper, &rel.join(&name), out)?;
+        } else if let Some(hidden) = name.to_str().and_then(|n| n.strip_prefix(".wh.")) {
+            out.push(rel.join(hidden));
+        } else {
+            out.push(rel.join(&name));
+        }
+    }
+    Ok(())
 }
 
 /// The filesystem behind a workspace.
