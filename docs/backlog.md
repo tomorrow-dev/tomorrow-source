@@ -20,8 +20,8 @@ they run through a subscription via the agent's CLI, never through an API key.
 7. Cargo workspace skeleton: done for `tsrc-ws` and `tsrc-cli`; `tsrc-store` and `tsrc-daemon` to come.
 8. `tsrc-ws`: **started**, `tsrc ws create|run|destroy` at parity with `ws.sh` on overlayfs (conformance 23/24).
    `tsrc ws switch` moves a workspace to tsrc-fs (changes kept, `git mv` of a base directory works). Conformance:
-   overlay 23/24, FUSE 18/24 (tsrc-fs lacks FIFOs, sockets, hard links, `O_TMPFILE`, user xattrs). Remaining: base
-   refresh, and those FUSE gaps.
+   overlay 23/24, FUSE 18/24 (tsrc-fs lacks FIFOs, sockets, hard links, `O_TMPFILE`, user xattrs). `tsrc ws refresh`
+   moves the base forward when the agent touched none of the changed files (bench 0008). Remaining: those FUSE gaps.
 9. `tsrc integrate`: **done**: lock, rebase, declared verification (`tsrc.toml`), move the target by compare and
    swap, union merges for declared files; works in any Git checkout. Next: use it in the real-agent benches.
 10. `tsrc-daemon`: per-agent cgroups, warm-build management, operation log, crash recovery, `tsrc` CLI.

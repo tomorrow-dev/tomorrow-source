@@ -23,6 +23,8 @@ All notable changes to this project are documented in this file. The format foll
   verifications go back to the agent. Works in any Git checkout.
 - `tsrc ws switch`: the Rust version of `ws.sh switch`; `TSRC_BACKEND=fuse bench/conformance.sh` runs the suite
   on FUSE.
+- `tsrc ws refresh`: move a workspace onto a newer commit, keeping uncommitted and staged work, unless the agent
+  touched a changed file or has commits of its own.
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).
