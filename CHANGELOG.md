@@ -18,6 +18,9 @@ All notable changes to this project are documented in this file. The format foll
   central merge queue of ADR 0002.
 - `tsrc ws create|run|destroy`: the first Rust implementation of workspaces (crate `tsrc-ws`), at parity
   with `ws.sh` on overlayfs: same layout, build layers, 23/24 on the conformance suite.
+- `tsrc integrate` (crate `tsrc-integrate`): an agent integrates its own work under a lock shared by every checkout,
+  rebases, runs the verification declared in `tsrc.toml`, and moves the target branch; conflicts and failing
+  verifications go back to the agent. Works in any Git checkout.
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).

@@ -14,6 +14,7 @@ yet. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.md`.
 ## Code map
 
 - `crates/tsrc-ws`: workspaces (namespaces, overlay mounts, layers); `crates/tsrc-cli`: the `tsrc` binary.
+- `crates/tsrc-integrate`: lock, rebase, verification from `tsrc.toml`, move the target branch.
 - `bench/ws.sh`: universal workspace (overlayfs + user namespaces); `bench/tsrc-fs/`: FUSE workspace.
 - `bench/real_agents.py` (no build) and `bench/real_agents_build.py` (Rust build): real Claude Code agents.
 - `bench/sim.py`: agents and merge queue simulator; `bench/matrix*.sh` drive it.

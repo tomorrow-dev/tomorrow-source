@@ -143,15 +143,16 @@ Every script is described in [bench/README.md](bench/README.md).
 ## Repository layout
 
 ```
-crates/tsrc-ws/     Workspaces: user namespaces, overlay mounts, build layers
-crates/tsrc-cli/    The tsrc command (tsrc ws create|run|destroy)
-bench/              Prototypes and benchmark scripts (ws.sh, tsrc-fs, real_agents*.py, sim.py, …)
-bench/results/      Raw results behind each benchmark note
-docs/benchmarks/    One note per benchmark: setup, numbers, findings, limits
-docs/internal/adr/  Architecture decisions: 0003 is current, 0001 and 0002 are kept for history
-docs/spec/          tomorrow-trace, the provenance format for agent changes
-docs/backlog.md     Roadmap
-scripts/check.sh    Every check, in one command
+crates/tsrc-ws/         Workspaces: user namespaces, overlay mounts, build layers
+crates/tsrc-integrate/  Self-integration: lock, rebase, verification from tsrc.toml, move the target branch
+crates/tsrc-cli/        The tsrc command (tsrc ws create|run|destroy, tsrc integrate)
+bench/                  Prototypes and benchmark scripts (ws.sh, tsrc-fs, real_agents*.py, sim.py, …)
+bench/results/          Raw results behind each benchmark note
+docs/benchmarks/        One note per benchmark: setup, numbers, findings, limits
+docs/internal/adr/      Architecture decisions: 0003 is current, 0001 and 0002 are kept for history
+docs/spec/              tomorrow-trace, the provenance format for agent changes
+docs/backlog.md         Roadmap
+scripts/check.sh        Every check, in one command
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to run the checks and add a benchmark, and the

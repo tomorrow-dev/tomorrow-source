@@ -20,7 +20,8 @@ they run through a subscription via the agent's CLI, never through an API key.
 7. Cargo workspace skeleton: done for `tsrc-ws` and `tsrc-cli`; `tsrc-store` and `tsrc-daemon` to come.
 8. `tsrc-ws`: **started**, `tsrc ws create|run|destroy` at parity with `ws.sh` on overlayfs (conformance 23/24).
    Remaining: base refresh, switch to tsrc-fs, and the conformance suite on both modes.
-9. `tsrc integrate`: lock, rebase, declared verification (`tsrc.toml`), move `main`, union merges for declared files.
+9. `tsrc integrate`: **done**: lock, rebase, declared verification (`tsrc.toml`), move the target by compare and
+   swap, union merges for declared files; works in any Git checkout. Next: use it in the real-agent benches.
 10. `tsrc-daemon`: per-agent cgroups, warm-build management, operation log, crash recovery, `tsrc` CLI.
 11. MCP server and `tomorrow-trace` crate; native option in Tomorrow Code.
 12. Optional: a merge queue for repositories whose verification is too slow to run under a lock; tsrc-fs early
