@@ -24,7 +24,7 @@ they run through a subscription via the agent's CLI, never through an API key.
    moves the base forward when the agent touched none of the changed files (bench 0008). Remaining: `O_TMPFILE` on FUSE.
 9. `tsrc integrate`: **done**: lock, rebase, declared verification (`tsrc.toml`), move the target by compare and
    swap, union merges for declared files; works in any Git checkout. Next: use it in the real-agent benches.
-10. `tsrc-daemon`: per-agent cgroups, operation log, crash recovery. Warm builds: **done** (`tsrc ws warm`, keyed by
+10. `tsrc-daemon`: operation log, crash recovery. Per-agent cgroups: **done** (`tsrc ws run --cpu --memory`). Warm builds: **done** (`tsrc ws warm`, keyed by
     lockfiles); eviction of old warm builds remains.
 11. **Native in Tomorrow Code** (ADR 0003, point 7): pinned crate dependency behind a workspace-provider interface in
     `tmrw-worktree`, on by default after a probe mount, silent fallback to Git worktrees; `tsrc integrate` everywhere.

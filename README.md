@@ -100,7 +100,7 @@ cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir targ
 # One workspace per agent, over a shared snapshot of main (extracted on first use)
 tsrc ws create  path/to/repo.git main /tmp/snap-main /tmp/agent-1
 LAYERS=$(tsrc ws warm path/to/repo.git main /tmp/snap-main /tmp/warm)   # warm builds from tsrc.toml, reused
-tsrc ws run     /tmp/agent-1 --layer "$LAYERS" -- claude -p "…"           # mounted at /tmp/tsrc-work
+tsrc ws run     /tmp/agent-1 --layer "$LAYERS" --cpu 200% --memory 4G -- claude -p "…"   # at /tmp/tsrc-work
 tsrc ws refresh /tmp/agent-1 path/to/repo.git main /tmp/snap-new   # follow main if no file overlaps
 tsrc ws switch  /tmp/agent-1      # move to FUSE, to rename a directory that comes from the base
 tsrc ws destroy /tmp/agent-1

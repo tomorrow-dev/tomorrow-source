@@ -37,4 +37,5 @@ command. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.m
 - `bench/tsrc-fs` keeps its own empty `rustfmt.toml`: the root one (width 120) must not reformat it.
 - `tsrc ws run` unshares in-process: it must stay single-threaded before `exec`.
 - `git read-tree -m` checks the work tree: `tsrc ws refresh` rewrites index entries with `update-index --index-info`.
+- `tsrc ws run --cpu/--memory` re-executes itself under `systemd-run --user --scope` (`TSRC_SCOPED` stops the loop).
 - Everything is in English.
