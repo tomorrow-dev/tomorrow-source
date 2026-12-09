@@ -110,6 +110,7 @@ tsrc ws gc      /tmp/warm --keep 4   # leftovers of interrupted warm builds, lea
 
 # In any checkout (workspace, Git worktree, clone): lock, rebase, verify, move main
 tsrc integrate    # exit 1 with instructions on a conflict or a failing verification
+tsrc log -n 20    # what every integration did: one JSON line each, shared by every checkout
 ```
 
 `tsrc.toml`, at the root of the repository, tells `tsrc integrate` what to do:

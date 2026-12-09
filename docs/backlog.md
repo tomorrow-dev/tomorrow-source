@@ -28,7 +28,8 @@ they run through a subscription via the agent's CLI, never through an API key.
    moves the base forward when the agent touched none of the changed files (bench 0008). Remaining: `O_TMPFILE` on FUSE.
 9. `tsrc integrate`: **done**: lock, rebase, declared verification (`tsrc.toml`), move the target by compare and
    swap, union merges for declared files; works in any Git checkout. Next: use it in the real-agent benches.
-10. `tsrc-daemon`: operation log. Crash recovery: atomic `tsrc ws create`, `tsrc ws gc`; the lock of
+10. `tsrc-daemon`: operation log **done** (`tsrc log`: one JSON line per `tsrc integrate`, in the common git dir).
+    Crash recovery: atomic `tsrc ws create`, `tsrc ws gc`; the lock of
     `tsrc integrate` is a `flock`, released when its holder dies, and `main` moves by compare and swap. Per-agent cgroups: **done** (`tsrc ws run --cpu --memory`). Warm builds: **done** (`tsrc ws warm`, keyed by
     lockfiles; `tsrc ws gc` evicts and cleans after crashes).
 11. **`tsrc ws hold` and `tsrc ws exec`**: **done**. A holder process in the outer namespaces, so a host process (Tomorrow
@@ -37,7 +38,8 @@ they run through a subscription via the agent's CLI, never through an API key.
 12. **Native in Tomorrow Code** (ADR 0003, point 7): pinned crate dependency behind a workspace-provider interface in
     `tmrw-worktree`, on by default after a probe mount, silent fallback to Git worktrees; `tsrc integrate` everywhere.
     Preconditions: item 1 measured, crash recovery, base refresh, stable API. Coordinate with Tomorrow Code's owners.
-13. MCP server and `tomorrow-trace` crate.
+13. MCP server: **deferred** (2026-12-09); Tomorrow Code integrates through the crates. When it comes: stdio with
+    `rmcp`, the whole workspace lifecycle. `tomorrow-trace` crate.
 14. Optional: a merge queue for repositories whose verification is too slow to run under a lock; tsrc-fs early
     conflict detection; native storage, then several machines.
 
