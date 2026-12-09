@@ -1,0 +1,29 @@
+# Documentation
+
+Tomorrow Source is a research preview: the documentation is the architecture, the evidence behind it and the plan.
+The notes are in French for now; they will be translated before the repository goes public.
+
+## Architecture
+
+- [ADR 0002 — layered daemon, merge queue first, overlayfs by default](internal/adr/0002-layered-daemon-overlay-first-merge-queue.md):
+  the current design.
+- [ADR 0001 — provenance protocol, then an orchestrator on jj](internal/adr/0001-protocol-then-orchestrator-on-jj.md):
+  superseded in part by 0002, kept for history.
+- [tomorrow-trace](spec/tomorrow-trace.md): the draft provenance format for changes made by agents.
+
+## Benchmarks
+
+| # | Question | Note |
+|---|----------|------|
+| 0001 | Are FUSE workspaces cheaper than Git worktrees? | [0001](benchmarks/0001-fuse-vs-worktrees.md) |
+| 0002 | End to end, where is the bottleneck? | [0002](benchmarks/0002-simulation.md) |
+| 0003 | Which batching wins with real compilation? | [0003](benchmarks/0003-vraie-verification.md) |
+| 0004 | How should agents share build caches? | [0004](benchmarks/0004-cache-build.md) |
+| 0005 | Do ecosystems behave as in a normal checkout? | [0005](benchmarks/0005-multi-langages.md) |
+| 0006 | Do layered build artifacts work? | [0006](benchmarks/0006-artefacts-en-couches.md) |
+| 0007 | Does a workspace behave like a normal filesystem? | [0007](benchmarks/0007-conformite.md) |
+| 0008 | Should an agent's base follow `main` while it works? | [0008](benchmarks/0008-base-perimee.md) |
+
+## Plan
+
+- [Backlog](backlog.md): what is next, in order.
