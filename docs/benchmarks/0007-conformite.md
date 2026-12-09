@@ -29,5 +29,10 @@ link »).
 2. **Mode FUSE (tsrc-fs)** pour tous les espaces : il gère déjà ce renommage (recopie interne), sans
    privilège, mais les lectures massives sont environ 2 fois plus lentes (bench 0001).
 3. **fuse-overlayfs** (utilisé par podman sans root) : à évaluer.
+**Retenu (ADR 0002) et prototypé :** `bench/ws.sh switch` convertit la couche overlayfs au format
+tsrc-fs (whiteouts et dossiers opaques vers des marqueurs `.wh.`) et remonte le même espace en
+FUSE, au même chemin. Vérifié : modifications et suppressions conservées, puis `git mv` d'un dossier
+de la base réussi, et `git status` montre les renommages.
+
 4. **Hybride :** overlayfs par défaut, et bascule de l'espace vers FUSE ou vers le démon privilégié à
    la première tentative de renommer un dossier de la base.
