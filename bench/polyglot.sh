@@ -15,6 +15,10 @@ REPOS=(
   "go|https://github.com/spf13/cobra|go mod download|go build ./... && go vet ./..."
   "c-cmake|https://github.com/DaveGamble/cJSON|cmake -S . -B build -DENABLE_CJSON_TEST=On >/dev/null|cmake --build build -j2 >/dev/null && ctest --test-dir build -Q"
   "cpp-cmake|https://github.com/fmtlib/fmt|cmake -S . -B build -DFMT_TEST=OFF >/dev/null|cmake --build build -j2 >/dev/null"
+  "java-maven|https://github.com/jhy/jsoup|mvn -q -B dependency:go-offline|mvn -q -B -o -DskipTests package"
+  "zig|https://github.com/Hejsil/zig-clap|true|zig build test"
+  "perl|https://github.com/perltidy/perltidy|perl Makefile.PL >/dev/null|make >/dev/null && make test >/dev/null"
+  "js-bun|https://github.com/unjs/ufo|bun install --silent|bunx tsc --noEmit"
   "python|https://github.com/psf/requests|python3 -m venv .venv && .venv/bin/pip install -q -e .|.venv/bin/python -c 'import requests; print(requests.__version__)'"
 )
 
@@ -26,9 +30,12 @@ run() { # dir, commande -> "rc durée_s"
 
 run_overlay() { # base, ws, commande -> "rc durée_s"
   local t0; t0=$(date +%s.%N)
-  nice -n19 ionice -c3 unshare -rm env COMPOSER_ALLOW_SUPERUSER=1 bash -c "
-    mount -t overlay o -o lowerdir=$1,upperdir=$2/u,workdir=$2/w,userxattr,volatile $2/m && cd $2/m && $3
-  " >"$2.log" 2>&1; local rc=$?
+  # Mount as root in a namespace, then run the tools as the real user in a nested one, as ws.sh does
+  # (as root, tools pick root's home: Maven looks for /root/.m2, Composer and pip complain).
+  nice -n19 ionice -c3 unshare -rm sh -c '
+    mount -t overlay o -o "lowerdir=$1,upperdir=$2/u,workdir=$2/w,userxattr,volatile" "$2/m" && cd "$2/m" &&
+    exec unshare -U --map-user="$4" --map-group="$5" -- bash -c "$3"
+  ' sh "$1" "$2" "$3" "$(id -u)" "$(id -g)" >"$2.log" 2>&1; local rc=$?
   echo "$rc $(echo "$(date +%s.%N) - $t0" | bc | xargs printf '%.1f')"
 }
 
