@@ -23,8 +23,11 @@ they run through a subscription via the agent's CLI, never through an API key.
 9. `tsrc integrate`: **done**: lock, rebase, declared verification (`tsrc.toml`), move the target by compare and
    swap, union merges for declared files; works in any Git checkout. Next: use it in the real-agent benches.
 10. `tsrc-daemon`: per-agent cgroups, warm-build management, operation log, crash recovery, `tsrc` CLI.
-11. MCP server and `tomorrow-trace` crate; native option in Tomorrow Code.
-12. Optional: a merge queue for repositories whose verification is too slow to run under a lock; tsrc-fs early
+11. **Native in Tomorrow Code** (ADR 0003, point 7): pinned crate dependency behind a workspace-provider interface in
+    `tmrw-worktree`, on by default after a probe mount, silent fallback to Git worktrees; `tsrc integrate` everywhere.
+    Preconditions: item 1 measured, crash recovery, base refresh, stable API. Coordinate with Tomorrow Code's owners.
+12. MCP server and `tomorrow-trace` crate.
+13. Optional: a merge queue for repositories whose verification is too slow to run under a lock; tsrc-fs early
     conflict detection; native storage, then several machines.
 
 ## Done

@@ -40,6 +40,12 @@ tomorrow-source is a per-machine daemon that gives each agent a workspace and ge
    the agent works when `main` did not touch its files.
 6. **No central merge queue by default.** A queue that verifies combinations stays possible as an option for
    repositories whose verification is too slow to run under a lock.
+7. **Native in Tomorrow Code, on by default, never required.** Tomorrow Code depends on the crates (`tsrc-ws`,
+   `tsrc-integrate`) at a pinned version, behind a workspace-provider interface next to Git worktrees. At startup it
+   probes a test mount: where unprivileged user namespaces and overlayfs work, workspaces are used; elsewhere (macOS,
+   Windows, AppArmor-restricted Ubuntu, containers, CI) it falls back silently to worktrees. `tsrc integrate` needs
+   only Git and is used everywhere. Preconditions: the large-project measurement with real agents, crash recovery,
+   base refresh, and a stable API.
 
 Git stays the format and GitHub the destination; the native store and multi-machine scaling of ADR 0002 remain later
 work.
