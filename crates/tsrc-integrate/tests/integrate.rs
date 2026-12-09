@@ -106,3 +106,14 @@ fn failing_verification_keeps_main_and_the_work() {
     assert!(integrate(&a).unwrap().is_integrated());
     assert_eq!(git(&main, &["show", "main:code.txt"]), "ok");
 }
+
+#[test]
+fn declared_drivers_resolve_conflicts() {
+    // A stand-in for a syntax-aware driver: writes both versions, sorted, into the result (%A).
+    let (_t, main, a, b) = setup("[merge.drivers]\n\"*.txt\" = \"sort -u %A %B -o %A\"\n");
+    commit(&a, "code.txt", "one\nfrom a\n");
+    commit(&b, "code.txt", "one\nfrom b\n");
+    assert!(integrate(&a).unwrap().is_integrated());
+    assert!(integrate(&b).unwrap().is_integrated());
+    assert_eq!(git(&main, &["show", "main:code.txt"]), "from a\nfrom b\none");
+}

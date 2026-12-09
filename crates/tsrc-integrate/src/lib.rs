@@ -5,7 +5,7 @@
 //! gets a clear message and the state to fix, in its own session. Only Git is needed: it works in a `tsrc ws`
 //! workspace, a Git worktree or a plain clone.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -58,6 +58,11 @@ pub struct Merge {
     /// Never source code: union merges duplicate or break it (bench 0012).
     #[serde(default)]
     pub union: Vec<String>,
+    /// Git pattern -> merge driver command, with Git's placeholders (`%O` ancestor, `%A` ours and result, `%B`
+    /// theirs, `%P` path...). For a syntax-aware merge of source code, for example
+    /// `"*.rs" = "mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P"`.
+    #[serde(default)]
+    pub drivers: std::collections::BTreeMap<String, String>,
 }
 
 impl Config {
@@ -151,9 +156,14 @@ pub fn integrate(dir: &Path) -> Result<Outcome> {
     let before = git(&root, &["rev-parse", "--verify", &target_ref])?;
     let mut rebase = Command::new("git");
     rebase.current_dir(&root);
-    if !config.merge.union.is_empty() {
+    let merge = &config.merge;
+    if !merge.union.is_empty() || !merge.drivers.is_empty() {
+        let mut text = merge.union.iter().map(|p| p.to_owned() + " merge=union\n").collect::<String>();
+        for (i, (pattern, command)) in merge.drivers.iter().enumerate() {
+            writeln!(text, "{pattern} merge=tsrc{i}")?;
+            rebase.arg("-c").arg(format!("merge.tsrc{i}.driver={command}"));
+        }
         let attributes = common.join("tsrc-attributes");
-        let text = config.merge.union.iter().map(|p| p.to_owned() + " merge=union\n").collect::<String>();
         fs::write(&attributes, text)?;
         rebase.arg("-c").arg(format!("core.attributesFile={}", attributes.display()));
     }
