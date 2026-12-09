@@ -6,11 +6,14 @@ yet. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.md`.
 ## Commands
 
 - `scripts/check.sh`: every check (ShellCheck, Ruff, rustfmt, clippy, tsrc-fs build, doc links). Must be green.
+- `cargo build --release --target-dir /tmp/tsrc-target`: the `tsrc` binary (workspace `crates/`).
+- `TSRC_WS="/tmp/tsrc-target/release/tsrc ws" bench/conformance.sh`: conformance on the Rust workspaces.
 - `cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir /tmp/tsrc-target`
 - Frozen repository to replay: `git clone --mirror https://github.com/tomorrow-dev/tomorrow-code /tmp/tsrc-src.git`
 
 ## Code map
 
+- `crates/tsrc-ws`: workspaces (namespaces, overlay mounts, layers); `crates/tsrc-cli`: the `tsrc` binary.
 - `bench/ws.sh`: universal workspace (overlayfs + user namespaces); `bench/tsrc-fs/`: FUSE workspace.
 - `bench/real_agents.py` (no build) and `bench/real_agents_build.py` (Rust build): real Claude Code agents.
 - `bench/sim.py`: agents and merge queue simulator; `bench/matrix*.sh` drive it.
@@ -27,4 +30,6 @@ yet. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.md`.
   fallback to tsrc-fs.
 - Overlay workdir contains a mode-000 `work/` owned by the namespace root: delete with `unshare -r rm -rf`.
 - `pkill -f <pattern>` matches the calling shell too: use a bracket trick (`'si[m]\.py'`).
+- `bench/tsrc-fs` keeps its own empty `rustfmt.toml`: the root one (width 120) must not reformat it.
+- `tsrc ws run` unshares in-process: it must stay single-threaded before `exec`.
 - Everything is in English.

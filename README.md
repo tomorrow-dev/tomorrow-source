@@ -143,6 +143,8 @@ Every script is described in [bench/README.md](bench/README.md).
 ## Repository layout
 
 ```
+crates/tsrc-ws/     Workspaces: user namespaces, overlay mounts, build layers
+crates/tsrc-cli/    The tsrc command (tsrc ws create|run|destroy)
 bench/              Prototypes and benchmark scripts (ws.sh, tsrc-fs, real_agents*.py, sim.py, …)
 bench/results/      Raw results behind each benchmark note
 docs/benchmarks/    One note per benchmark: setup, numbers, findings, limits

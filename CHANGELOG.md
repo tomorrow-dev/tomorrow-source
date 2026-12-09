@@ -16,6 +16,8 @@ All notable changes to this project are documented in this file. The format foll
   Tomorrow Source workspaces are 7.4× faster than Git worktrees with sccache (bench 0012).
 - ADR 0003: lightweight workspaces with shared warm builds, and agents that integrate their own work; it replaces the
   central merge queue of ADR 0002.
+- `tsrc ws create|run|destroy`: the first Rust implementation of workspaces (crate `tsrc-ws`), at parity
+  with `ws.sh` on overlayfs: same layout, build layers, 23/24 on the conformance suite.
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).
