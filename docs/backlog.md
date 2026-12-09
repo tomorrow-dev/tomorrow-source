@@ -7,8 +7,8 @@ they run through a subscription via the agent's CLI, never through an API key.
 
 1. **A large project with real agents**: the same comparison as bench 0012 on a workspace with dozens of crates
    (tomorrow-code), at the lowest priority, to measure how the gain grows with the build.
-2. **Smarter merges**: union merges duplicate Rust code; try a syntax-aware merge for source files and keep union
-   merges for files declared additive.
+2. **Smarter merges**: `[merge.drivers]` in `tsrc.toml` plugs any merge driver into `tsrc integrate`. Next:
+   measure mergiraf (syntax-aware, tree-sitter) on the bench 0012 conflicts, then by default for supported languages.
 3. **Layered build artifacts beyond Rust**: `node_modules` and a C/C++ build; how often to rebuild the warm base.
 4. **Density with real agents**: how many agents fit on one machine when they mostly wait on the model.
 5. **Directory renames**: trigger `ws.sh switch` automatically, and measure how often real tasks need it.
