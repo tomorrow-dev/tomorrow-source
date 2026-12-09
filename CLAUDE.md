@@ -30,8 +30,8 @@ command. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.m
 - `~/.cargo/config.toml` may force `rustc-wrapper = "sccache"`: benches set `RUSTC_WRAPPER=""` and
   `CARGO_INCREMENTAL=0`, and never stop the global sccache server (use `SCCACHE_SERVER_PORT` for a private one).
 - overlayfs `volatile` leaves a marker in workdir that forbids remounting: empty workdir before each mount.
-- Unprivileged overlayfs cannot rename a lower directory (`EXDEV`, `git mv dir` fails): `tsrc ws switch` moves the
-  workspace to tsrc-fs.
+- Unprivileged overlayfs cannot rename a lower directory (`EXDEV`: `git mv dir` fails, `mv` copies instead):
+  `tsrc ws switch` moves the workspace to tsrc-fs.
 - Overlay workdir contains a mode-000 `work/` owned by the namespace root: delete with `unshare -r rm -rf`.
 - `pkill -f <pattern>` matches the calling shell too: use a bracket trick (`'si[m]\.py'`).
 - `bench/tsrc-fs` keeps its own empty `rustfmt.toml`: the root one (width 120) must not reformat it.

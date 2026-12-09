@@ -35,6 +35,13 @@ run in its own process, outside that namespace. Measured on 2026-12-09:
 So the provider is: `create` → `hold` (path = `/proc/<pid>/root/tmp/tsrc-work`) → Bash tool through `tsrc ws exec`
 → `integrate` → `destroy`.
 
+## Renaming a directory from the base
+
+On overlayfs, `mv dir` works (coreutils copies when `rename` returns `EXDEV`), and so does renaming a directory the
+agent created. `git mv dir` and a bare `rename(2)` on a directory that comes from the base fail with "Invalid
+cross-device link". When a command's output has that error: kill the holder, `tsrc ws switch <ws>` (the workspace
+moves to FUSE with its changes), `tsrc ws hold` again, and rerun the command. FUSE is slower, so switch only then.
+
 ## Startup probe
 
 Use workspaces only if a test mount succeeds: `tsrc ws create` on a tiny repository, then `tsrc ws run <ws> true`.
