@@ -1,0 +1,94 @@
+//! `tsrc`: workspaces for coding agents.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use tsrc_ws::{DEFAULT_WORK, Layer, Workspace};
+
+#[derive(Parser)]
+#[command(name = "tsrc", version, about = "Source control for fleets of coding agents")]
+struct Cli {
+    #[command(subcommand)]
+    command: Top,
+}
+
+#[derive(Subcommand)]
+enum Top {
+    /// Create, enter and delete agent workspaces.
+    #[command(subcommand)]
+    Ws(Ws),
+}
+
+#[derive(Subcommand)]
+enum Ws {
+    /// Create a workspace on a commit, over a shared snapshot extracted on first use.
+    Create {
+        /// Git dir of the repository (bare, or the `.git` of a clone).
+        repo: PathBuf,
+        /// Commit, branch or tag.
+        rev: String,
+        /// Read-only snapshot of the commit, shared by every workspace on it.
+        snapshot: PathBuf,
+        /// The new workspace directory.
+        dir: PathBuf,
+    },
+    /// Run a command in a workspace, mounted at the shared work path, as the real user.
+    Run {
+        dir: PathBuf,
+        /// Build layer `dir=/warm/base`; repeatable. Added to those in `TSRC_LAYERS`.
+        #[arg(long = "layer", value_name = "DIR=BASE")]
+        layers: Vec<String>,
+        #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
+        cmd: Vec<OsString>,
+    },
+    /// Delete a workspace and everything it wrote.
+    Destroy { dir: PathBuf },
+}
+
+fn work() -> PathBuf {
+    std::env::var_os("TSRC_WORK").map_or_else(|| DEFAULT_WORK.into(), PathBuf::from)
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("tsrc: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let Top::Ws(ws) = cli.command;
+    match ws {
+        Ws::Create { repo, rev, snapshot, dir } => {
+            let ws = Workspace::create(&repo, &rev, &snapshot, &dir, &work())?;
+            // Stat every file once inside the workspace, so `git status` starts from a clean, fast index.
+            let exe = std::env::current_exe()?;
+            Command::new(exe)
+                .args(["ws", "run"])
+                .arg(&ws.dir)
+                .args(["git", "update-index", "-q", "--refresh"])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .context("refresh the index")?;
+            println!("{}", ws.dir.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Ws::Run { dir, layers, cmd } => {
+            let mut all = Layer::parse_list(&std::env::var("TSRC_LAYERS").unwrap_or_default())?;
+            for l in &layers {
+                all.push(Layer::parse(l)?);
+            }
+            match Workspace::open(dir, work()).exec(&all, &cmd)? {}
+        }
+        Ws::Destroy { dir } => {
+            Workspace::open(dir, work()).destroy()?;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}

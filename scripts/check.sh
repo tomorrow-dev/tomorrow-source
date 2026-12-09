@@ -11,8 +11,13 @@ step "Python: Ruff (lint) and compile"
 uvx --quiet ruff check bench/
 python3 -m py_compile bench/*.py
 
-step "Rust (bench/tsrc-fs): fmt, clippy, build"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/tsrc-target}
+step "Rust (workspace): fmt, clippy, tests"
+cargo fmt --check
+cargo clippy -q --all-targets -- -D warnings
+cargo test -q
+
+step "Rust (bench/tsrc-fs): fmt, clippy, build"
 cargo fmt --manifest-path bench/tsrc-fs/Cargo.toml --check
 cargo clippy -q --manifest-path bench/tsrc-fs/Cargo.toml --release -- -D warnings
 cargo build -q --manifest-path bench/tsrc-fs/Cargo.toml --release

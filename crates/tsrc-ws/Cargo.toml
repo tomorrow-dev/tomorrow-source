@@ -1,0 +1,16 @@
+[package]
+name = "tsrc-ws"
+description = "Agent workspaces: overlayfs in a user namespace over a shared snapshot, with a real .git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+nix.workspace = true
