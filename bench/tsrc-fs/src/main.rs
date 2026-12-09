@@ -2,12 +2,13 @@
 //! Usage : tsrc-fs <base> <upper> <mountpoint>
 use fuser::{
     FileAttr, FileType, Filesystem, MountOption, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
-    ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request, TimeOrNow,
+    ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, ReplyXattr, Request, TimeOrNow,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -181,14 +182,6 @@ fn ts(secs: i64, nsec: i64) -> SystemTime {
 }
 
 fn to_attr(ino: u64, md: &fs::Metadata) -> FileAttr {
-    let ft = md.file_type();
-    let kind = if ft.is_dir() {
-        FileType::Directory
-    } else if ft.is_symlink() {
-        FileType::Symlink
-    } else {
-        FileType::RegularFile
-    };
     FileAttr {
         ino,
         size: md.size(),
@@ -197,14 +190,42 @@ fn to_attr(ino: u64, md: &fs::Metadata) -> FileAttr {
         mtime: ts(md.mtime(), md.mtime_nsec()),
         ctime: ts(md.ctime(), md.ctime_nsec()),
         crtime: ts(md.mtime(), md.mtime_nsec()),
-        kind,
+        kind: kind(md.file_type()),
         perm: (md.mode() & 0o7777) as u16,
         nlink: md.nlink() as u32,
         uid: md.uid(),
         gid: md.gid(),
-        rdev: 0,
+        rdev: md.rdev() as u32,
         blksize: 4096,
         flags: 0,
+    }
+}
+
+fn kind(ft: fs::FileType) -> FileType {
+    if ft.is_dir() {
+        FileType::Directory
+    } else if ft.is_symlink() {
+        FileType::Symlink
+    } else if ft.is_fifo() {
+        FileType::NamedPipe
+    } else if ft.is_socket() {
+        FileType::Socket
+    } else if ft.is_char_device() {
+        FileType::CharDevice
+    } else if ft.is_block_device() {
+        FileType::BlockDevice
+    } else {
+        FileType::RegularFile
+    }
+}
+
+fn xattr_reply(value: &[u8], size: u32, reply: ReplyXattr) {
+    if size == 0 {
+        reply.size(value.len() as u32);
+    } else if value.len() > size as usize {
+        reply.error(libc::ERANGE);
+    } else {
+        reply.data(value);
     }
 }
 
@@ -300,6 +321,120 @@ impl Filesystem for Layered {
             Some(Ok(t)) => reply.data(t.as_os_str().as_encoded_bytes()),
             Some(Err(e)) => reply.error(errno(e)),
             None => reply.error(libc::ENOENT),
+        }
+    }
+
+    // FIFOs and sockets live in the agent's layer; the kernel handles their I/O itself.
+    fn mknod(
+        &mut self,
+        _r: &Request,
+        parent: u64,
+        name: &OsStr,
+        mode: u32,
+        umask: u32,
+        rdev: u32,
+        reply: ReplyEntry,
+    ) {
+        let Some(p) = self.rel(parent) else {
+            return reply.error(libc::ENOENT);
+        };
+        let rel = p.join(name);
+        if let Err(e) = self.ensure_parent(&rel) {
+            return reply.error(errno(e));
+        }
+        let Ok(c) = std::ffi::CString::new(self.upper.join(&rel).as_os_str().as_bytes()) else {
+            return reply.error(libc::EINVAL);
+        };
+        // SAFETY: a valid C string; mknod does not keep the pointer.
+        if unsafe { libc::mknod(c.as_ptr(), mode & !umask, libc::dev_t::from(rdev)) } != 0 {
+            return reply.error(errno(std::io::Error::last_os_error()));
+        }
+        match self.attr(&rel) {
+            Some(a) => reply.entry(&TTL, &a, 0),
+            None => reply.error(libc::EIO),
+        }
+    }
+
+    // A hard link to a base file first copies it up: both names then share the agent's copy.
+    fn link(&mut self, _r: &Request, ino: u64, newparent: u64, newname: &OsStr, reply: ReplyEntry) {
+        let (Some(src), Some(p)) = (self.rel(ino), self.rel(newparent)) else {
+            return reply.error(libc::ENOENT);
+        };
+        let rel = p.join(newname);
+        let from = match self.copy_up(&src) {
+            Ok(f) => f,
+            Err(e) => return reply.error(errno(e)),
+        };
+        if let Err(e) = self
+            .ensure_parent(&rel)
+            .and_then(|()| fs::hard_link(&from, self.upper.join(&rel)))
+        {
+            return reply.error(errno(e));
+        }
+        // Open descriptors on the source may still point at the base copy.
+        self.fds.remove(&ino);
+        // One kernel inode for both names, as on a real filesystem: the page cache stays shared.
+        self.inos.insert(rel.clone(), ino);
+        match self.attr(&rel) {
+            Some(a) => reply.entry(&TTL, &a, 0),
+            None => reply.error(libc::EIO),
+        }
+    }
+
+    fn setxattr(
+        &mut self,
+        _r: &Request,
+        ino: u64,
+        name: &OsStr,
+        value: &[u8],
+        _flags: i32,
+        _position: u32,
+        reply: ReplyEmpty,
+    ) {
+        let Some(rel) = self.rel(ino) else {
+            return reply.error(libc::ENOENT);
+        };
+        match self.copy_up(&rel).and_then(|u| xattr::set(u, name, value)) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(errno(e)),
+        }
+    }
+
+    fn getxattr(&mut self, _r: &Request, ino: u64, name: &OsStr, size: u32, reply: ReplyXattr) {
+        let Some(real) = self.rel(ino).and_then(|r| self.real(&r)) else {
+            return reply.error(libc::ENOENT);
+        };
+        match xattr::get(real, name) {
+            Ok(Some(v)) => xattr_reply(&v, size, reply),
+            Ok(None) => reply.error(libc::ENODATA),
+            Err(e) => reply.error(errno(e)),
+        }
+    }
+
+    fn listxattr(&mut self, _r: &Request, ino: u64, size: u32, reply: ReplyXattr) {
+        let Some(real) = self.rel(ino).and_then(|r| self.real(&r)) else {
+            return reply.error(libc::ENOENT);
+        };
+        match xattr::list(real) {
+            Ok(names) => {
+                let mut buf = Vec::new();
+                for n in names {
+                    buf.extend_from_slice(n.as_bytes());
+                    buf.push(0);
+                }
+                xattr_reply(&buf, size, reply);
+            }
+            Err(e) => reply.error(errno(e)),
+        }
+    }
+
+    fn removexattr(&mut self, _r: &Request, ino: u64, name: &OsStr, reply: ReplyEmpty) {
+        let Some(rel) = self.rel(ino) else {
+            return reply.error(libc::ENOENT);
+        };
+        match self.copy_up(&rel).and_then(|u| xattr::remove(u, name)) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(errno(e)),
         }
     }
 
@@ -585,8 +720,7 @@ impl Filesystem for Layered {
                     continue;
                 }
                 let ft = match e.file_type() {
-                    Ok(t) if t.is_dir() => FileType::Directory,
-                    Ok(t) if t.is_symlink() => FileType::Symlink,
+                    Ok(t) => kind(t),
                     _ => FileType::RegularFile,
                 };
                 names.push((n, ft));
