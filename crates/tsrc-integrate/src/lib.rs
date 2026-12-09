@@ -12,81 +12,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use nix::fcntl::{Flock, FlockArg};
-use serde::Deserialize;
-
-/// `tsrc.toml`, at the root of the repository.
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Config {
-    #[serde(default)]
-    pub integrate: IntegrateConfig,
-    #[serde(default)]
-    pub verify: Verify,
-    #[serde(default)]
-    pub merge: Merge,
-}
-
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct IntegrateConfig {
-    /// The branch agents integrate into.
-    #[serde(default = "default_target")]
-    pub target: String,
-}
-
-impl Default for IntegrateConfig {
-    fn default() -> Self {
-        Self { target: default_target() }
-    }
-}
-
-fn default_target() -> String {
-    "main".into()
-}
-
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Verify {
-    /// Shell command run at the repository root after the rebase; integration requires it to succeed.
-    pub command: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Merge {
-    /// Git patterns of files where both sides of a conflict are kept (Git's `merge=union`): changelogs, lists.
-    /// Never source code: union merges duplicate or break it (bench 0012).
-    #[serde(default)]
-    pub union: Vec<String>,
-    /// Git pattern -> merge driver command, with Git's placeholders (`%O` ancestor, `%A` ours and result, `%B`
-    /// theirs, `%P` path...). For a syntax-aware merge of source code, for example
-    /// `"*.rs" = "mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P"`.
-    #[serde(default)]
-    pub drivers: std::collections::BTreeMap<String, String>,
-}
-
-impl Config {
-    /// Parse the text of a `tsrc.toml`.
-    ///
-    /// # Errors
-    /// If the text is not valid TOML or has unknown keys.
-    pub fn parse(text: &str) -> Result<Self> {
-        Ok(toml::from_str(text)?)
-    }
-
-    /// Load `tsrc.toml` from the repository root; defaults if there is none.
-    ///
-    /// # Errors
-    /// If the file exists but cannot be read or parsed.
-    pub fn load(root: &Path) -> Result<Self> {
-        let path = root.join("tsrc.toml");
-        match fs::read_to_string(&path) {
-            Ok(text) => Self::parse(&text).with_context(|| format!("{}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("{}", path.display())),
-        }
-    }
-}
+use tsrc_config::Config;
 
 /// What happened, for the agent.
 #[derive(Debug, PartialEq, Eq)]
@@ -214,20 +140,6 @@ fn tail(text: &str, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_config() {
-        let c = Config::parse(
-            "[integrate]\ntarget = \"trunk\"\n[verify]\ncommand = \"cargo test\"\n[merge]\nunion = [\"CHANGELOG.md\"]\n",
-        )
-        .unwrap();
-        assert_eq!(c.integrate.target, "trunk");
-        assert_eq!(c.verify.command.as_deref(), Some("cargo test"));
-        assert_eq!(c.merge.union, ["CHANGELOG.md"]);
-        assert_eq!(Config::parse("").unwrap(), Config::default());
-        assert_eq!(Config::default().integrate.target, "main");
-        assert!(Config::parse("[verify]\ncmd = \"x\"\n").is_err());
-    }
 
     #[test]
     fn keeps_the_end_of_long_output() {

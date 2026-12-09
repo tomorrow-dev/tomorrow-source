@@ -370,8 +370,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "tsrc-config",
  "tsrc-integrate",
  "tsrc-ws",
+]
+
+[[package]]
+name = "tsrc-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -380,9 +390,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "nix",
- "serde",
  "tempfile",
- "toml",
+ "tsrc-config",
 ]
 
 [[package]]
@@ -392,6 +401,7 @@ dependencies = [
  "anyhow",
  "nix",
  "tempfile",
+ "tsrc-config",
  "xattr",
 ]
 
