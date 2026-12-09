@@ -89,19 +89,29 @@ impl Workspace {
         }
         let snapshot = fs::canonicalize(snapshot)?;
         ensure!(!dir.exists(), "{} already exists", dir.display());
+        let name = dir.file_name().context("workspace directory has no name")?;
+        let parent = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let dir = fs::canonicalize(parent)?.join(name);
+        // Built aside, then renamed: an interrupted creation never leaves a half workspace at `dir`. Files inside
+        // already name the final path.
+        let mut tmp_name = OsString::from(".");
+        tmp_name.push(name);
+        tmp_name.push(format!(".tmp-{}", std::process::id()));
+        let tmp = dir.with_file_name(tmp_name);
         for d in ["u", "w", "git"] {
-            fs::create_dir_all(dir.join(d))?;
+            fs::create_dir_all(tmp.join(d))?;
         }
-        let dir = fs::canonicalize(dir)?;
         let gitdir = dir.join("git");
-        fs::write(gitdir.join("HEAD"), format!("{sha}\n"))?;
-        fs::write(gitdir.join("commondir"), format!("{}\n", repo.display()))?;
-        fs::write(gitdir.join("gitdir"), format!("{}\n", work.join(".git").display()))?;
-        fs::write(dir.join("u/.git"), format!("gitdir: {}\n", gitdir.display()))?;
-        fs::write(dir.join("sha"), format!("{sha}\n"))?;
-        fs::write(dir.join("lower"), format!("{}\n", snapshot.display()))?;
-        let status = Command::new("git").env("GIT_DIR", &gitdir).args(["read-tree", &sha]).status()?;
+        fs::write(tmp.join("git/HEAD"), format!("{sha}\n"))?;
+        fs::write(tmp.join("git/commondir"), format!("{}\n", repo.display()))?;
+        fs::write(tmp.join("git/gitdir"), format!("{}\n", work.join(".git").display()))?;
+        fs::write(tmp.join("u/.git"), format!("gitdir: {}\n", gitdir.display()))?;
+        fs::write(tmp.join("sha"), format!("{sha}\n"))?;
+        fs::write(tmp.join("lower"), format!("{}\n", snapshot.display()))?;
+        let status = Command::new("git").env("GIT_DIR", tmp.join("git")).args(["read-tree", &sha]).status()?;
         ensure!(status.success(), "git read-tree {sha} failed");
+        fs::rename(&tmp, &dir).with_context(|| format!("move the new workspace to {}", dir.display()))?;
         Ok(Self { dir, work: work.to_path_buf() })
     }
 
