@@ -42,6 +42,8 @@ All notable changes to this project are documented in this file. The format foll
 - Bench 0014: the `tsrc` binary reproduces the prototype on fd (3.7 min, 8/8).
 - Bench 0015: warm layers beyond Rust (npm `node_modules`, CMake build directories): one agent cycle on fmt goes
   from 135 s to 9.8 s.
+- `tsrc log`: the operation log, one JSON line per `tsrc integrate` (checkout, head, outcome), in the common git
+  dir.
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).
