@@ -59,6 +59,21 @@ enum Ws {
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         cmd: Vec<OsString>,
     },
+    /// Keep a workspace mounted for processes outside it, until killed: prints the holder's pid, then the host path of
+    /// the workspace (`/proc/<pid>/root/...`). Run it in the background.
+    Hold {
+        dir: PathBuf,
+        /// Build layers, as for `run`.
+        #[arg(long = "layer", value_name = "DIR=BASE")]
+        layers: Vec<String>,
+    },
+    /// Run a command as the real user inside a workspace that `tsrc ws hold` keeps mounted.
+    Exec {
+        /// The pid printed by `tsrc ws hold`.
+        holder: u32,
+        #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
+        cmd: Vec<OsString>,
+    },
     /// Delete a workspace and everything it wrote.
     Destroy { dir: PathBuf },
     /// Move a workspace onto a newer commit when it touched none of the files that changed; next run sees it.
@@ -188,6 +203,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Workspace::open(dir, work()).switch_to_fuse()?;
             Ok(ExitCode::SUCCESS)
         }
+        Ws::Hold { dir, layers } => {
+            let mut all = Layer::parse_list(&std::env::var("TSRC_LAYERS").unwrap_or_default())?;
+            for l in &layers {
+                all.extend(Layer::parse_list(l)?);
+            }
+            let work = work();
+            match Workspace::open(dir, work.clone()).hold(&all, &fuse_binary()?, |pid| {
+                println!("{pid}\n/proc/{pid}/root{}", work.display());
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            })? {}
+        }
+        Ws::Exec { holder, cmd } => match tsrc_ws::exec(holder, &work(), &cmd)? {},
         Ws::Destroy { dir } => {
             Workspace::open(dir, work()).destroy()?;
             Ok(ExitCode::SUCCESS)

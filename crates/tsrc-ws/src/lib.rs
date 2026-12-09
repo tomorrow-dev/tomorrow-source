@@ -27,7 +27,7 @@ use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
-use nix::sched::{CloneFlags, unshare};
+use nix::sched::{CloneFlags, setns, unshare};
 use nix::unistd::{Gid, Uid, getgid, getuid};
 
 /// Where every workspace is mounted, inside its own mount namespace.
@@ -153,28 +153,7 @@ impl Workspace {
     pub fn run<S: AsRef<OsStr>>(&self, layers: &[Layer], cmd: &[S], fuse_binary: &Path) -> Result<i32> {
         let (program, args) = cmd.split_first().context("no command to run")?;
         let (uid, gid) = (getuid(), getgid());
-        let lower = self.lower()?;
-        // Root in a new user namespace, with a private mount namespace.
-        unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS).context("unshare user and mount namespaces")?;
-        map_ids((uid, gid), ROOT)?;
-        mount(None::<&str>, "/", None::<&str>, MsFlags::MS_REC | MsFlags::MS_PRIVATE, None::<&str>)
-            .context("make mounts private")?;
-        fs::create_dir_all(&self.work)?;
-        let fuse = match self.backend() {
-            Backend::Overlay => {
-                overlay(&lower, &self.dir.join("u"), &self.dir.join("w"), &self.work)?;
-                None
-            }
-            Backend::Fuse => Some(mount_fuse(fuse_binary, &lower, &self.dir.join("u"), &self.work)?),
-        };
-        for l in layers {
-            let target = self.work.join(&l.dir);
-            let state = self.dir.join("layers").join(&l.dir);
-            fs::create_dir_all(&target)?;
-            fs::create_dir_all(state.join("u"))?;
-            overlay(&l.base, &state.join("u"), &state.join("w"), &target)?;
-        }
-        std::env::set_current_dir(&self.work)?;
+        let fuse = self.mount(layers, fuse_binary)?;
         let Some(mut fuse) = fuse else {
             // Back to the real user, in a nested user namespace: files are created with the user's own ids.
             unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
@@ -217,6 +196,54 @@ impl Workspace {
         convert_upper(&self.dir.join("u"), &lower, Path::new(""))?;
         fs::write(self.dir.join("backend"), "fuse\n")?;
         Ok(())
+    }
+
+    /// Enter new user and mount namespaces as root and mount the workspace and its layers, at `self.work`.
+    fn mount(&self, layers: &[Layer], fuse_binary: &Path) -> Result<Option<Child>> {
+        let (uid, gid) = (getuid(), getgid());
+        let lower = self.lower()?;
+        // Root in a new user namespace, with a private mount namespace.
+        unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS).context("unshare user and mount namespaces")?;
+        map_ids((uid, gid), ROOT)?;
+        mount(None::<&str>, "/", None::<&str>, MsFlags::MS_REC | MsFlags::MS_PRIVATE, None::<&str>)
+            .context("make mounts private")?;
+        fs::create_dir_all(&self.work)?;
+        let fuse = match self.backend() {
+            Backend::Overlay => {
+                overlay(&lower, &self.dir.join("u"), &self.dir.join("w"), &self.work)?;
+                None
+            }
+            Backend::Fuse => Some(mount_fuse(fuse_binary, &lower, &self.dir.join("u"), &self.work)?),
+        };
+        for l in layers {
+            let target = self.work.join(&l.dir);
+            let state = self.dir.join("layers").join(&l.dir);
+            fs::create_dir_all(&target)?;
+            fs::create_dir_all(state.join("u"))?;
+            overlay(&l.base, &state.join("u"), &state.join("w"), &target)?;
+        }
+        std::env::set_current_dir(&self.work)?;
+        Ok(fuse)
+    }
+
+    /// Mount the workspace and keep it mounted until this process is killed, for processes outside it: the host sees
+    /// the workspace at `/proc/<pid>/root` + the work path, and [`exec`] runs commands inside. `ready` is called with
+    /// the holder's pid once the workspace is mounted. Never returns on success.
+    ///
+    /// # Errors
+    /// If the workspace cannot be mounted.
+    pub fn hold(
+        &self,
+        layers: &[Layer],
+        fuse_binary: &Path,
+        ready: impl FnOnce(u32),
+    ) -> Result<std::convert::Infallible> {
+        let _fuse = self.mount(layers, fuse_binary)?;
+        std::env::set_current_dir("/")?;
+        ready(std::process::id());
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
     }
 
     /// Move the workspace onto a newer commit of the repository, keeping the agent's uncommitted changes, when no file
@@ -291,6 +318,25 @@ impl Workspace {
         map_ids((uid, gid), ROOT)?;
         fs::remove_dir_all(&self.dir).with_context(|| format!("remove {}", self.dir.display()))
     }
+}
+
+/// Run `cmd` as the real user inside the workspace that process `holder` holds ([`Workspace::hold`]), in `work`.
+/// Replaces the current process; only returns on error. The calling process must be single-threaded.
+///
+/// # Errors
+/// If the holder's namespaces cannot be entered or `cmd` cannot be executed.
+pub fn exec<S: AsRef<OsStr>>(holder: u32, work: &Path, cmd: &[S]) -> Result<std::convert::Infallible> {
+    let (program, args) = cmd.split_first().context("no command to run")?;
+    let (uid, gid) = (getuid(), getgid());
+    let ns = |kind: &str| File::open(format!("/proc/{holder}/ns/{kind}")).with_context(|| format!("holder {holder}"));
+    let (user, mnt) = (ns("user")?, ns("mnt")?);
+    setns(user, CloneFlags::CLONE_NEWUSER).context("enter the holder's user namespace")?;
+    setns(mnt, CloneFlags::CLONE_NEWNS).context("enter the holder's mount namespace")?;
+    std::env::set_current_dir(work)?;
+    unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
+    map_ids(ROOT, (uid, gid))?;
+    let err = Command::new(program).args(args).exec();
+    Err(err).with_context(|| format!("exec {}", program.as_ref().display()))
 }
 
 /// Make sure a warm build of `layer` exists for `rev`, and return its directory, to be mounted under workspaces with
