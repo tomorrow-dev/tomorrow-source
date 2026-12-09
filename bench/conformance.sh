@@ -24,6 +24,8 @@ git clone -q "$T/repo.git" "$T/ref"
 
 # Espace tomorrow-source.
 $WS create "$T/repo.git" "$SHA" "$T/snap" "$T/ws" >/dev/null
+# TSRC_BACKEND=fuse: the same suite on a workspace switched to tsrc-fs.
+[ "${TSRC_BACKEND:-}" = fuse ] && $WS switch "$T/ws"
 $WS run "$T/ws" python3 -I "$D/conformance.py" > "$T/ws.json"
 
 python3 - "$T/ref.json" "$T/ws.json" <<'EOF'
