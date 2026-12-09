@@ -10,7 +10,8 @@ Only the workspace differs:
   ws-layers    One ws.sh workspace per agent (overlayfs, real .git, same path for every agent), with a write layer
                over one warm, shared build output (bench 0006).
 
-Usage: real_agents_build.py --mode git-sccache|ws-layers [--agents N] [--tasks K] [--out results.jsonl]
+Usage: real_agents_build.py --mode git-sccache|ws-layers [--project fd|tmrw] [--agents N] [--tasks K]
+                             [--out results.jsonl]
 Environment: TSRC_AGENT_CMD (default: sam-claude), the CLI used to run an agent.
 """
 import argparse
@@ -23,11 +24,15 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = Path("/tmp/tsrc-rs")
-UPSTREAM = "https://github.com/sharkdp/fd"
 WORK = "/tmp/tsrc-work"
-TEST = "cargo test -q"
-FILE = "src/filesystem.rs"
+# fd: a medium Rust project (bench 0012). tmrw: Tomorrow Code, a Cargo workspace of 19 crates, from a frozen mirror.
+PROJECTS = {
+    "fd": {"root": Path("/tmp/tsrc-rs"), "upstream": "https://github.com/sharkdp/fd", "test": "cargo test -q",
+           "file": "src/filesystem.rs", "about": "fd, a Rust command-line tool"},
+    "tmrw": {"root": Path("/tmp/tsrc-tmrw"), "upstream": "/tmp/tsrc-src.git",
+             "test": "cargo test -q -p tmrw-policy --lib", "file": "crates/tmrw-policy/src/path.rs",
+             "about": "Tomorrow Code, a Rust workspace of many crates"},
+}
 
 TASKS = [
     ("path_depth", "pub fn path_depth(path: &Path) -> usize: the number of normal components (ignore `.`, root and "
@@ -47,7 +52,7 @@ TASKS = [
                         "leading dot (\".bashrc\" has no extension)."),
 ]
 
-PROMPT = """You are working on fd, a Rust command-line tool, in the current directory.
+PROMPT = """You are working on {about}, in the current directory.
 
 Task: add a new helper function to {file}.
 {spec}
@@ -103,6 +108,7 @@ def parse_usage(stdout):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["git-sccache", "ws-layers"], required=True)
+    ap.add_argument("--project", choices=sorted(PROJECTS), default="fd")
     ap.add_argument("--agents", type=int, default=4)
     ap.add_argument("--tasks", type=int, default=8)
     ap.add_argument("--model", default="sonnet")
@@ -112,6 +118,8 @@ def main():
     ap.add_argument("--timeout-min", type=int, default=120)
     ap.add_argument("--out")
     a = ap.parse_args()
+    proj = PROJECTS[a.project]
+    ROOT, UPSTREAM, TEST, FILE = proj["root"], proj["upstream"], proj["test"], proj["file"]
 
     run = ROOT / f"{a.mode}-{int(time.time())}"
     run.mkdir(parents=True)
@@ -138,7 +146,7 @@ def main():
         env.update(RUSTC_WRAPPER="sccache", SCCACHE_SERVER_PORT="4301", SCCACHE_DIR=str(run / "sccache"))
         sh(["sccache", "--stop-server"], env=env, check=False)
         sh(["sccache", "--start-server"], env=env)
-        sh("cargo test -q --no-run", cwd=main_wt, env=env)
+        sh(f"{TEST} --no-run", cwd=main_wt, env=env)
     else:
         env.update(RUSTC_WRAPPER="", CARGO_TARGET_DIR=f"{WORK}/target")
         base = sh(["git", "-C", str(repo), "rev-parse", "main"]).stdout.strip()
@@ -146,7 +154,7 @@ def main():
         snap.mkdir()
         sh(f"git -C {repo} archive {base} | tar -x -C {snap}")
         sh([str(HERE / "ws.sh"), "create", str(repo), base, str(snap), str(run / "seed")], env=env)
-        sh([str(HERE / "ws.sh"), "run", str(run / "seed"), "cargo", "test", "-q", "--no-run"], env=env)
+        sh([str(HERE / "ws.sh"), "run", str(run / "seed"), *TEST.split(), "--no-run"], env=env)
         (run / "seed" / "u" / "target").rename(run / "warm")
         env["TSRC_LAYERS"] = f"target={run / 'warm'}"
     seed_s = time.monotonic() - t_seed
@@ -170,7 +178,8 @@ def main():
 
     def attempt(t):
         t["attempts"] += 1
-        prompt = PROMPT.format(file=FILE, spec=t["spec"], test=TEST, name=t["name"], integrate=integrate)
+        prompt = PROMPT.format(about=proj["about"], file=FILE, spec=t["spec"], test=TEST, name=t["name"],
+                               integrate=integrate)
         cmd = agent_cmd(prompt, a.model, a.max_turns, integrate)
         if a.mode == "git-sccache":
             wt = run / f"wt-{t['name']}-{t['attempts']}"
@@ -229,7 +238,8 @@ def main():
     if a.mode == "git-sccache":
         sh(["sccache", "--stop-server"], env=env, check=False)
     disk = sh(f"du -sm {run} | cut -f1", check=False).stdout.strip()
-    res = {"mode": a.mode, "agents": a.agents, "tasks": a.tasks, "model": a.model, "seed_min": round(seed_s / 60, 1),
+    res = {"project": a.project, "mode": a.mode, "agents": a.agents, "tasks": a.tasks, "model": a.model,
+           "seed_min": round(seed_s / 60, 1),
            "wall_min": round(wall / 60, 1), "integrated": len(stats["integrated"]), "dropped": stats["dropped"],
            "sessions": stats["sessions"], "requeued": stats["requeued"], "agent_errors": stats["errors"],
            "turns": stats["turns"], "cost_usd_equiv": round(stats["cost"], 2), "final_main_tests_pass": final_ok,
