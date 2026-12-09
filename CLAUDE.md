@@ -1,0 +1,29 @@
+# Tomorrow Source
+
+Source control for fleets of coding agents. Research preview: architecture, benchmarks and prototypes, no product
+yet. Current design: `docs/internal/adr/0002-*.md`. Tracker: `docs/backlog.md`.
+
+## Commands
+
+- `scripts/check.sh`: every check (ShellCheck, Ruff, rustfmt, clippy, tsrc-fs build, doc links). Must be green.
+- `cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir /tmp/tsrc-target`
+- Frozen repository to replay: `git clone --mirror https://github.com/tomorrow-dev/tomorrow-code /tmp/tsrc-src.git`
+
+## Code map
+
+- `bench/ws.sh`: universal workspace (overlayfs + user namespaces); `bench/tsrc-fs/`: FUSE workspace.
+- `bench/sim.py`: agents and merge queue simulator; `bench/matrix*.sh` drive it.
+- `bench/conformance.{sh,py}`: behaviour suite, workspace against a normal clone.
+- `docs/benchmarks/NNNN-*.md` + `bench/results/NNNN.jsonl`: one note and its raw data per benchmark.
+
+## Pitfalls
+
+- Never run a benchmark on a live repository or at normal priority: copies under `/tmp`, `nice -n19 ionice -c3`.
+- `~/.cargo/config.toml` may force `rustc-wrapper = "sccache"`: benches set `RUSTC_WRAPPER=""` and
+  `CARGO_INCREMENTAL=0`, and never stop the global sccache server (use `SCCACHE_SERVER_PORT` for a private one).
+- overlayfs `volatile` leaves a marker in workdir that forbids remounting: empty workdir before each mount.
+- Unprivileged overlayfs cannot rename a lower directory (`EXDEV`, `git mv dir` fails); ADR 0002 decides the
+  fallback to tsrc-fs.
+- Overlay workdir contains a mode-000 `work/` owned by the namespace root: delete with `unshare -r rm -rf`.
+- `pkill -f <pattern>` matches the calling shell too: use a bracket trick (`'si[m]\.py'`).
+- Docs are in French for now; README, community files and code comments for contributors are in English.

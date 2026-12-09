@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# The merge guard: every check this repository has. Run it before every pull request.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+step() { printf '\n== %s\n' "$*"; }
+
+step "ShellCheck"
+uvx --quiet --from shellcheck-py shellcheck -S warning scripts/*.sh bench/*.sh
+
+step "Python: Ruff (lint) and compile"
+uvx --quiet ruff check bench/
+python3 -m py_compile bench/*.py
+
+step "Rust (bench/tsrc-fs): fmt, clippy, build"
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/tsrc-target}
+cargo fmt --manifest-path bench/tsrc-fs/Cargo.toml --check
+cargo clippy -q --manifest-path bench/tsrc-fs/Cargo.toml --release -- -D warnings
+cargo build -q --manifest-path bench/tsrc-fs/Cargo.toml --release
+
+step "Docs: relative links resolve"
+python3 - <<'PY'
+import pathlib, re, sys
+bad = []
+for md in pathlib.Path(".").rglob("*.md"):
+    if ".git" in md.parts:
+        continue
+    for target in re.findall(r"\]\(([^)#\s]+)", md.read_text()):
+        if "://" in target or target.startswith("mailto:"):
+            continue
+        if not (md.parent / target).exists():
+            bad.append(f"{md}: {target}")
+print("\n".join(bad) or "all links resolve")
+sys.exit(1 if bad else 0)
+PY
+
+printf '\nAll checks passed.\n'

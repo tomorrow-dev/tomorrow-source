@@ -1,0 +1,5 @@
+# Ruff: default rule set (pyflakes and pycodestyle errors), long lines allowed for the bench scripts.
+line-length = 120
+
+[lint]
+select = ["E", "F", "W", "B"]

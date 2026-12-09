@@ -1,0 +1,39 @@
+name: Bug report
+description: A prototype or a benchmark script does not behave as its documentation says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Do not paste secrets or tokens. For a vulnerability, follow [SECURITY.md](https://github.com/tomorrow-dev/tomorrow-source/blob/main/SECURITY.md) instead. For a question, start a [discussion](https://github.com/orgs/tomorrow-dev/discussions).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The commands and the repository you ran them on, as short as you can make them.
+      placeholder: |
+        1. bench/ws.sh create ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The commit of your clone (`git rev-parse --short HEAD`).
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: Distribution, kernel (`uname -r`), filesystem of /tmp, and the versions of git, Python and Rust.
+    validations:
+      required: true

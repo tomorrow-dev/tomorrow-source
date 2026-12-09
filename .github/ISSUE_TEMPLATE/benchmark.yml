@@ -1,0 +1,30 @@
+name: Benchmark result
+description: Share a run of a benchmark on your machine or your repository, or a result that contradicts ours.
+labels: ["benchmark"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Results from other machines, repositories and languages are what turns a research preview into evidence. Do not share private code or paths you would not publish.
+  - type: input
+    id: bench
+    attributes:
+      label: Benchmark
+      description: The script and the note it relates to, for example `bench/polyglot.sh` and docs/benchmarks/0005.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Machine (cores, RAM, disk, filesystem), kernel, the repository you used (public URL if possible), and the exact command.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Results
+      description: The raw JSON lines and how they compare with ours.
+      render: json
+    validations:
+      required: true
