@@ -96,3 +96,16 @@ possible for installations that accept a root component.
   overlayfs and FUSE: the `bench/fs-test.sh` test will be generalised to both modes.
 - Next validation: the simulation with real verification (`cargo check`) and 8 agents, at minimum
   priority, comparing fixed and adaptive batches.
+
+## Amendment after bench 0010 (real agents)
+
+With real agents on tasks that all touch the same files, the merge queue as designed lost to plain Git worktrees:
+every conflict it found was sent back to a new agent session, which costs far more than the agent resolving it in
+the session that wrote the change. The integration model changes:
+
+- **The agent syncs before submitting** (`tsrc sync`): its base moves to the current `main`, its commits are
+  replayed, and any conflict is handed to it in its own session. It then runs the tests and submits.
+- **Additive conflicts are merged without an agent** (union of both sides' additions to the same list or file).
+- **The queue skips re-running the tests** when a change was tested on the exact `main` it lands on; it verifies
+  combinations, and bisects when a combination fails.
+- **A new session is the last resort**, not the default answer to a conflict.

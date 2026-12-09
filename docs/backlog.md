@@ -5,8 +5,9 @@ agents: they run through a subscription via the agent's CLI, never through an AP
 
 ## Next
 
-1. **Real agents** (`bench/real_agents.py`): plain Git worktrees against tomorrow-source workspaces and merge
-   queue, on more-itertools. A pilot (2 agents × 2 tasks per mode), then the series (4 agents × 8 tasks).
+1. **Fix the integration model, then rerun bench 0010**: `tsrc sync` so the agent refreshes its base and resolves
+   conflicts in its own session before submitting; union merge for additive conflicts; skip the queue's re-run
+   when a change was tested on the exact `main` it lands on. Rerun with 2 repetitions per mode.
 2. **More ecosystems**: 10 validated (bench 0005). Not testable on this machine: Java (JDK 8 too old), Gradle/Kotlin,
    C# (dotnet), Ruby, Elixir, Haskell, OCaml, Swift, Dart.
 3. **Directory renames**: trigger `ws.sh switch` automatically, and measure how often real tasks need it.
@@ -40,3 +41,4 @@ agents: they run through a subscription via the agent's CLI, never through an AP
 | Changeset follows `.gitignore` | `sim.py` (`drop_ignored`) |
 | Universal workspace: real `.git`, real user, fixed path | `bench/ws.sh` |
 | Docs in English | ADRs, spec and benchmark notes |
+| Real agents, first series | [bench 0010](benchmarks/0010-real-agents.md): the queue loses to plain Git (7/8, 13 sessions vs 8/8, 8) |
