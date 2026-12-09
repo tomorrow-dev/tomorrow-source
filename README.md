@@ -104,6 +104,7 @@ tsrc ws run     /tmp/agent-1 --layer "$LAYERS" --cpu 200% --memory 4G -- claude 
 tsrc ws refresh /tmp/agent-1 path/to/repo.git main /tmp/snap-new   # follow main if no file overlaps
 tsrc ws switch  /tmp/agent-1      # move to FUSE, to rename a directory that comes from the base
 tsrc ws destroy /tmp/agent-1
+tsrc ws gc      /tmp/warm --keep 4   # leftovers of interrupted warm builds, least recently used warm builds
 
 # In any checkout (workspace, Git worktree, clone): lock, rebase, verify, move main
 tsrc integrate    # exit 1 with instructions on a conflict or a failing verification
