@@ -283,6 +283,70 @@ impl Workspace {
     }
 }
 
+/// Make sure a warm build of `layer` exists for `rev`, and return its directory, to be mounted under workspaces with
+/// [`Layer`]. Warm builds live in `cache`, keyed by the layer and the content of its key files at `rev`: while they do
+/// not change, every base shares one warm build and each agent rebuilds only what differs, in its own layer.
+///
+/// The build runs in a throwaway workspace, through `tsrc` (`tsrc ws run`), so it sees the same path as the agents
+/// and its outputs are valid for them.
+///
+/// # Errors
+/// If Git fails, or the warm command fails or does not produce the layer's directory.
+pub fn warm(
+    repo: &Path,
+    rev: &str,
+    snapshot: &Path,
+    layer: &tsrc_config::BuildLayer,
+    cache: &Path,
+    tsrc: &Path,
+) -> Result<PathBuf> {
+    let repo = fs::canonicalize(repo)?;
+    let sha = git(&repo, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
+    let mut id = format!("{}\0{}\0", layer.dir, layer.warm);
+    for k in &layer.key {
+        let blob = git(&repo, &["rev-parse", &format!("{sha}:{k}")]).unwrap_or_else(|_| "-".into());
+        writeln!(id, "{k}\0{blob}")?;
+    }
+    let key = hash(&id)?;
+    fs::create_dir_all(cache)?;
+    let cache = fs::canonicalize(cache)?;
+    let out = cache.join(format!("{}-{}", layer.dir.replace('/', "_"), &key[..16]));
+    if out.is_dir() {
+        return Ok(out);
+    }
+    let seed = cache.join(format!(".seed-{}-{}", std::process::id(), &key[..16]));
+    Workspace::create(&repo, &sha, snapshot, &seed, Path::new(DEFAULT_WORK))?;
+    let built = Command::new(tsrc).args(["ws", "run"]).arg(&seed).args(["sh", "-c", &layer.warm]).status();
+    let result = match built {
+        Ok(s) if s.success() => {
+            let produced = seed.join("u").join(&layer.dir);
+            if produced.is_dir() {
+                // Another process may have warmed the same key meanwhile: keep the first one.
+                if fs::rename(&produced, &out).is_err() && !out.is_dir() {
+                    Err(anyhow::anyhow!("could not move the warm build to {}", out.display()))
+                } else {
+                    Ok(out)
+                }
+            } else {
+                Err(anyhow::anyhow!("`{}` did not produce {}", layer.warm, layer.dir))
+            }
+        }
+        Ok(s) => Err(anyhow::anyhow!("`{}` failed: {s}", layer.warm)),
+        Err(e) => Err(e.into()),
+    };
+    let _ = Command::new(tsrc).args(["ws", "destroy"]).arg(&seed).status();
+    result
+}
+
+fn hash(text: &str) -> Result<String> {
+    let mut child =
+        Command::new("git").args(["hash-object", "--stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    std::io::Write::write_all(&mut child.stdin.take().context("git stdin")?, text.as_bytes())?;
+    let out = child.wait_with_output()?;
+    ensure!(out.status.success(), "git hash-object failed");
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
 /// The result of [`Workspace::refresh`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refresh {
