@@ -40,6 +40,8 @@ All notable changes to this project are documented in this file. The format foll
 - `tsrc ws hold` and `tsrc ws exec`: a host process reaches a workspace through `/proc/<pid>/root` and runs
   commands inside it; the seam for Tomorrow Code ([integration guide](docs/integration/tomorrow-code.md)).
 - Bench 0014: the `tsrc` binary reproduces the prototype on fd (3.7 min, 8/8).
+- Bench 0015: warm layers beyond Rust (npm `node_modules`, CMake build directories): one agent cycle on fmt goes
+  from 135 s to 9.8 s.
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).
