@@ -31,6 +31,8 @@ All notable changes to this project are documented in this file. The format foll
   of source code (mergiraf, for example).
 - Bench 0013: real agents on Tomorrow Code (19 crates), 2 agents: workspaces 1.8× faster than Git worktrees with
   sccache, −84% disk; 4 agents in worktrees ran out of memory.
+- `tsrc ws warm`: warm builds declared in `tsrc.toml` (`[[build.layer]]`), built once in a throwaway workspace and
+  reused while their key files (lockfiles, toolchain) do not change; `tsrc-config` crate for `tsrc.toml`.
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).

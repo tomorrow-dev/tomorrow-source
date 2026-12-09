@@ -99,7 +99,8 @@ cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir targ
 
 # One workspace per agent, over a shared snapshot of main (extracted on first use)
 tsrc ws create  path/to/repo.git main /tmp/snap-main /tmp/agent-1
-tsrc ws run     /tmp/agent-1 --layer target=/tmp/warm-target -- claude -p "…"   # mounted at /tmp/tsrc-work
+LAYERS=$(tsrc ws warm path/to/repo.git main /tmp/snap-main /tmp/warm)   # warm builds from tsrc.toml, reused
+tsrc ws run     /tmp/agent-1 --layer "$LAYERS" -- claude -p "…"           # mounted at /tmp/tsrc-work
 tsrc ws refresh /tmp/agent-1 path/to/repo.git main /tmp/snap-new   # follow main if no file overlaps
 tsrc ws switch  /tmp/agent-1      # move to FUSE, to rename a directory that comes from the base
 tsrc ws destroy /tmp/agent-1
@@ -120,6 +121,11 @@ command = "cargo test -q"           # must pass after the rebase, or the agent g
 [merge]
 union = ["CHANGELOG.md"]            # keep both sides of a conflict; never for source code
 drivers = { "*.rs" = "mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P" }   # any Git merge driver
+
+[[build.layer]]                     # a build output warmed once, shared read-only under every workspace
+dir = "target"
+warm = "cargo test --no-run"
+key = ["Cargo.lock", "rust-toolchain.toml"]   # redo the warm build only when these change
 ```
 
 Conformance with a normal checkout: 23/24 behaviours on overlayfs (renaming a directory from the base needs
