@@ -67,10 +67,70 @@ pub fn integrate(dir: &Path) -> Result<Outcome> {
     let root = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?);
     let common = absolute(&root, &git(&root, &["rev-parse", "--git-common-dir"])?);
     let config = Config::load(&root)?;
-    let target = config.integrate.target.as_str();
 
     let lock_file = File::create(common.join("tsrc-integrate.lock"))?;
     let _lock = Flock::lock(lock_file, FlockArg::LockExclusive).map_err(|(_, e)| e).context("take the lock")?;
+    let outcome = integrate_locked(&root, &common, &config)?;
+    // Still under the lock: entries are whole lines, in the order integrations happened.
+    let head = git(&root, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(common.join(LOG))?;
+    std::io::Write::write_all(&mut log, log_line(&root, &head, &outcome).as_bytes())?;
+    Ok(outcome)
+}
+
+/// The operation log, in the repository's common git dir: one JSON object per `tsrc integrate`, shared by every
+/// checkout. Read it with [`read_log`].
+pub const LOG: &str = "tsrc-log.jsonl";
+
+/// The last `n` entries of the operation log of the repository checked out in `dir`.
+///
+/// # Errors
+/// If `dir` is not in a Git checkout.
+pub fn read_log(dir: &Path, n: usize) -> Result<Vec<String>> {
+    let root = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?);
+    let common = absolute(&root, &git(&root, &["rev-parse", "--git-common-dir"])?);
+    let text = fs::read_to_string(common.join(LOG)).unwrap_or_default();
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    Ok(lines[lines.len().saturating_sub(n)..].to_vec())
+}
+
+fn log_line(root: &Path, head: &str, outcome: &Outcome) -> String {
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let detail = match outcome {
+        Outcome::Integrated { target, commit } => {
+            format!(r#""outcome":"integrated","target":{},"commit":{}"#, json(target), json(commit))
+        }
+        Outcome::UpToDate => r#""outcome":"up_to_date""#.into(),
+        Outcome::RebaseInProgress => r#""outcome":"rebase_in_progress""#.into(),
+        Outcome::Conflict { files } => {
+            let files: Vec<String> = files.iter().map(|f| json(f)).collect();
+            format!(r#""outcome":"conflict","files":[{}]"#, files.join(","))
+        }
+        Outcome::VerifyFailed { command, .. } => format!(r#""outcome":"verify_failed","command":{}"#, json(command)),
+    };
+    format!("{{\"time\":{time},\"checkout\":{},\"head\":{},{detail}}}\n", json(&root.display().to_string()), json(head))
+}
+
+/// A JSON string literal.
+fn json(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn integrate_locked(root: &Path, common: &Path, config: &Config) -> Result<Outcome> {
+    let (root, common) = (root.to_path_buf(), common.to_path_buf());
+    let target = config.integrate.target.as_str();
 
     for state in ["rebase-merge", "rebase-apply"] {
         if absolute(&root, &git(&root, &["rev-parse", "--git-path", state])?).exists() {

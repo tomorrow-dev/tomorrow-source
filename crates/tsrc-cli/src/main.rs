@@ -22,6 +22,14 @@ enum Top {
     Ws(Ws),
     /// Integrate the current work: lock, rebase on the target branch, verify (tsrc.toml), move the target forward.
     /// Exits 1 when the agent must act (conflict, failing verification), with what to do.
+    /// The last entries of the operation log: one JSON object per `tsrc integrate`, shared by every checkout.
+    Log {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// How many entries.
+        #[arg(short, default_value_t = 20)]
+        n: usize,
+    },
     Integrate {
         /// Any directory of the checkout.
         #[arg(long, default_value = ".")]
@@ -133,6 +141,12 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<ExitCode> {
     let ws = match cli.command {
         Top::Ws(ws) => ws,
+        Top::Log { dir, n } => {
+            for line in tsrc_integrate::read_log(&dir, n)? {
+                println!("{line}");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         Top::Integrate { dir } => {
             let outcome = tsrc_integrate::integrate(&dir)?;
             println!("{outcome}");
