@@ -4,8 +4,10 @@ Tomorrow Source is a research preview: the documentation is the architecture, th
 
 ## Architecture
 
+- [ADR 0003 — lightweight workspaces with shared warm builds, agents that integrate their own work](internal/adr/0003-workspaces-and-self-integration.md):
+  the current design, decided by the real-agent benchmarks.
 - [ADR 0002 — layered daemon, merge queue first, overlayfs by default](internal/adr/0002-layered-daemon-overlay-first-merge-queue.md):
-  the current design.
+  superseded in part by 0003, kept for history.
 - [ADR 0001 — provenance protocol, then an orchestrator on jj](internal/adr/0001-protocol-then-orchestrator-on-jj.md):
   superseded in part by 0002, kept for history.
 - [tomorrow-trace](spec/tomorrow-trace.md): the draft provenance format for changes made by agents.
@@ -25,6 +27,7 @@ Tomorrow Source is a research preview: the documentation is the architecture, th
 | 0009 | How many agents fit on one machine, and do per-agent limits help? | [0009](benchmarks/0009-density.md) |
 | 0010 | With real agents, does tomorrow-source beat plain Git worktrees? | [0010](benchmarks/0010-real-agents.md) |
 | 0011 | After the fixes, and against Git with `merge=union`? | [0011](benchmarks/0011-real-agents-sync-union.md) |
+| 0012 | With real agents on a project with a real build? | [0012](benchmarks/0012-real-agents-build.md) |
 
 ## Plan
 
