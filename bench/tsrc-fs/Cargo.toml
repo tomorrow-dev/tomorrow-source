@@ -1,0 +1,12 @@
+[package]
+name = "tsrc-fs"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fuser = { version = "0.15", default-features = false, features = ["abi-7-31"] }
+libc = "0.2"
+
+[profile.release]
+debug = false

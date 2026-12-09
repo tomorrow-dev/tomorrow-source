@@ -1,0 +1,9 @@
+{"repo":"go","ref_rc":0,"ref_s":0.2,"ws_rc":0,"ws_s":0.6,"upper_mb":1,"upper_files":0,"non_ignored":0,"non_ignored_sample":""}
+{"repo":"ts-npm","ref_rc":0,"ref_s":41.6,"ws_rc":0,"ws_s":14.9,"upper_mb":178,"upper_files":16384,"non_ignored":0,"non_ignored_sample":""}
+{"repo":"ts-pnpm","ref_rc":0,"ref_s":20.0,"ws_rc":0,"ws_s":9.1,"upper_mb":237,"upper_files":19899,"non_ignored":1,"non_ignored_sample":"bin/h3.mjs"}
+{"repo":"php-laravel","ref_rc":2,"ref_s":2.3,"ws_rc":2,"ws_s":2.0,"upper_mb":1,"upper_files":0,"non_ignored":0,"non_ignored_sample":""}
+{"repo":"c-cmake","ref_rc":0,"ref_s":7.9,"ws_rc":0,"ws_s":9.9,"upper_mb":5,"upper_files":334,"non_ignored":0,"non_ignored_sample":""}
+{"repo":"cpp-cmake","ref_rc":0,"ref_s":5.3,"ws_rc":0,"ws_s":12.4,"upper_mb":1,"upper_files":52,"non_ignored":0,"non_ignored_sample":""}
+{"repo":"python","ref_rc":0,"ref_s":8.3,"ws_rc":0,"ws_s":10.8,"upper_mb":19,"upper_files":1203,"non_ignored":0,"non_ignored_sample":""}
+{"repo":"php-laravel","ref_rc":2,"ref_s":2.4,"ws_rc":2,"ws_s":2.4,"upper_mb":1,"upper_files":0,"non_ignored":0,"non_ignored_sample":""}
+{"repo":"php-laravel","ref_rc":1,"ref_s":25.4,"ws_rc":1,"ws_s":9.7,"upper_mb":71,"upper_files":8451,"non_ignored":1,"non_ignored_sample":"composer.lock"}

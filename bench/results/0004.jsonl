@@ -1,0 +1,6 @@
+{"wave":1,"mode":"separate","agents":3,"crate":"tmrw-core","wall_s":146.2,"cpu_s":550,"max_rss_mb":632,"disk_mb":1080}
+{"wave":2,"mode":"separate","agents":3,"crate":"tmrw-core","wall_s":147.0,"cpu_s":478,"max_rss_mb":637,"disk_mb":1080}
+{"wave":1,"mode":"sccache","agents":3,"crate":"tmrw-core","wall_s":217.8,"cpu_s":87,"max_rss_mb":0,"disk_mb":1200}
+{"wave":2,"mode":"sccache","agents":3,"crate":"tmrw-core","wall_s":95.4,"cpu_s":72,"max_rss_mb":0,"disk_mb":1026}
+{"wave":1,"mode":"shared","agents":3,"crate":"tmrw-core","wall_s":104.0,"cpu_s":141,"max_rss_mb":627,"disk_mb":360}
+{"wave":2,"mode":"shared","agents":3,"crate":"tmrw-core","wall_s":0.8,"cpu_s":1,"max_rss_mb":97,"disk_mb":360}
