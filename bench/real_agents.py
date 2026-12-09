@@ -112,10 +112,15 @@ def setup(run):
     return work
 
 
-def agent_cmd(prompt, model, max_turns):
+def agent_cmd(prompt, model, max_turns, integrate=None):
+    """Headless agent with an explicit allowlist: file tools, git, the test command and, in git mode, the
+    integration script. Anything else is refused without a prompt; nothing runs with bypassed permissions."""
     base = os.environ.get("TSRC_AGENT_CMD", "sam-claude").split()
-    return base + ["-p", prompt, "--output-format", "json", "--model", model,
-                   "--permission-mode", "bypassPermissions", "--max-turns", str(max_turns)]
+    allowed = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(git:*)", f"Bash(PYTHONPATH=. {PY}:*)"]
+    if integrate:
+        allowed.append(f"Bash({integrate}:*)")
+    return base + ["-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "default",
+                   "--allowedTools", *allowed, "--max-turns", str(max_turns)]
 
 
 def parse_usage(stdout):
@@ -193,7 +198,7 @@ def main():
                     str(wt), "main"])
                 finish = FINISH_GIT.format(name=t["name"], integrate=integrate)
                 run_agent(agent_cmd(PROMPT.format(spec=t["spec"], test=TEST, finish=finish), a.model,
-                                    a.max_turns), cwd=wt)
+                                    a.max_turns, integrate=integrate), cwd=wt)
                 # Integrated if main now contains the agent's last commit.
                 ok = sh(["git", "merge-base", "--is-ancestor", "HEAD", "main"], cwd=wt, check=False).returncode == 0 \
                     and head(wt) != sh(["git", "rev-parse", "main@{1}"], cwd=wt, check=False).stdout.strip()
