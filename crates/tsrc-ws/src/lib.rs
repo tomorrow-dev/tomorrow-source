@@ -46,13 +46,21 @@ const STORE_ENV: &[(&str, &str)] = &[
     ("UV_CACHE_DIR", "uv"),
 ];
 
-/// `cmd` with the shared package stores of [`STORE_ENV`] in its environment.
+/// `cmd` with the shared package stores of [`STORE_ENV`] in its environment, and without a rustc wrapper.
+///
+/// A wrapper such as sccache hands each compilation to a server started outside the workspace: that server does not
+/// see the mount at the work path, and every rustc it runs fails with "No such file or directory". An empty
+/// `RUSTC_WRAPPER` overrides `build.rustc-wrapper` from any Cargo config. `TSRC_KEEP_RUSTC_WRAPPER=1` keeps it, for a
+/// wrapper that runs in-process.
 fn with_stores(mut cmd: Command) -> Command {
     let root = std::env::var_os("TSRC_CACHE").map_or_else(|| PathBuf::from(DEFAULT_CACHE), PathBuf::from);
     for (var, dir) in STORE_ENV {
         if std::env::var_os(var).is_none() {
             cmd.env(var, root.join(dir));
         }
+    }
+    if std::env::var_os("TSRC_KEEP_RUSTC_WRAPPER").is_none() {
+        cmd.env("RUSTC_WRAPPER", "").env("CARGO_BUILD_RUSTC_WRAPPER", "");
     }
     cmd
 }
@@ -714,6 +722,15 @@ fn read_line(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_run_without_a_host_rustc_wrapper() {
+        let cmd = with_stores(Command::new("true"));
+        let env: Vec<_> = cmd.get_envs().collect();
+        for var in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
+            assert!(env.contains(&(OsStr::new(var), Some(OsStr::new("")))), "{var} not emptied");
+        }
+    }
 
     #[test]
     fn parses_layers() {
