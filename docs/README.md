@@ -31,6 +31,7 @@ Tomorrow Source is a research preview: the documentation is the architecture, th
 | 0013 | With real agents on a large Cargo workspace? | [0013](benchmarks/0013-real-agents-large-workspace.md) |
 | 0014 | Does the `tsrc` binary hold the prototype's result? | [0014](benchmarks/0014-tsrc-binary.md) |
 | 0015 | Do warm layers work beyond Rust (npm, CMake)? | [0015](benchmarks/0015-warm-layers-beyond-rust.md) |
+| 0016 | Does pnpm work in a warm layer? | [0016](benchmarks/0016-pnpm-warm-layer.md) |
 
 ## Integration
 

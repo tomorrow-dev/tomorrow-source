@@ -33,6 +33,30 @@ use nix::unistd::{Gid, Uid, getgid, getuid};
 /// Where every workspace is mounted, inside its own mount namespace.
 pub const DEFAULT_WORK: &str = "/tmp/tsrc-work";
 
+/// Where package managers keep their global stores for workspaces, shared by all of them; `TSRC_CACHE` overrides.
+pub const DEFAULT_CACHE: &str = "/tmp/tsrc-cache";
+
+/// Package managers whose global store must stay at one fixed path for every workspace and warm build, or an
+/// install over a warm layer refetches everything (pnpm rejects a `node_modules` made with another store). Variable
+/// -> directory under the cache. Set only when the user has not set it. Extend here.
+const STORE_ENV: &[(&str, &str)] = &[
+    ("pnpm_config_store_dir", "pnpm"),
+    ("npm_config_store_dir", "pnpm"),
+    ("BUN_INSTALL_CACHE_DIR", "bun"),
+    ("UV_CACHE_DIR", "uv"),
+];
+
+/// `cmd` with the shared package stores of [`STORE_ENV`] in its environment.
+fn with_stores(mut cmd: Command) -> Command {
+    let root = std::env::var_os("TSRC_CACHE").map_or_else(|| PathBuf::from(DEFAULT_CACHE), PathBuf::from);
+    for (var, dir) in STORE_ENV {
+        if std::env::var_os(var).is_none() {
+            cmd.env(var, root.join(dir));
+        }
+    }
+    cmd
+}
+
 const ROOT: (Uid, Gid) = (Uid::from_raw(0), Gid::from_raw(0));
 
 /// A build layer: `dir` (relative to the workspace root) is an overlay over the warm, read-only `base`.
@@ -158,11 +182,11 @@ impl Workspace {
             // Back to the real user, in a nested user namespace: files are created with the user's own ids.
             unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
             map_ids(ROOT, (uid, gid))?;
-            let err = Command::new(program).args(args).exec();
+            let err = with_stores(Command::new(program)).args(args).exec();
             return Err(err).with_context(|| format!("exec {}", program.as_ref().display()));
         };
         // The FUSE server must outlive the command: run it as a child, in a nested namespace as the real user.
-        let status = Command::new("unshare")
+        let status = with_stores(Command::new("unshare"))
             .args(["-U", &format!("--map-user={uid}"), &format!("--map-group={gid}"), "--"])
             .arg(program)
             .args(args)
@@ -422,7 +446,7 @@ pub fn exec<S: AsRef<OsStr>>(holder: u32, work: &Path, cmd: &[S]) -> Result<std:
     std::env::set_current_dir(work)?;
     unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
     map_ids(ROOT, (uid, gid))?;
-    let err = Command::new(program).args(args).exec();
+    let err = with_stores(Command::new(program)).args(args).exec();
     Err(err).with_context(|| format!("exec {}", program.as_ref().display()))
 }
 

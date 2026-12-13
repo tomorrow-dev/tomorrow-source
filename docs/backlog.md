@@ -42,6 +42,12 @@ they run through a subscription via the agent's CLI, never through an API key.
     `rmcp`, the whole workspace lifecycle. `tomorrow-trace` crate.
 14. Optional: a merge queue for repositories whose verification is too slow to run under a lock; tsrc-fs early
     conflict detection; native storage, then several machines.
+15. **pnpm in a warm layer**: **done** ([bench 0016](benchmarks/0016-pnpm-warm-layer.md): 0.54 s, 2 MB). A pnpm `node_modules` (symlinks into `.pnpm`) works in workspaces; tsrc sets the global
+    stores of package managers that link (pnpm, Bun, uv) to one path shared by every workspace and warm build
+    (`/tmp/tsrc-cache`). Criterion: `pnpm install --frozen-lockfile` over the warm layer writes < 5 MB in < 1 s.
+16. **Guessed layers**: without `tsrc.toml`, an extensible table (lockfile -> layer directory, key, warm command)
+    declares the layer of each recognised ecosystem; an unknown repository runs without layers; `tsrc.toml` wins.
+17. **Work directory recreated**: `/tmp/tsrc-work` disappears at reboot; workspaces must recreate it.
 
 ## Done
 

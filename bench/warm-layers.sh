@@ -9,6 +9,7 @@ W=${W:-/tmp/tsrc-wl}; OUT=${OUT:-/tmp/tsrc-wl.jsonl}; TSRC=${TSRC:-/tmp/tsrc-tar
 # name|url|layer dir|prepare (also the warm command)|file the agent changes|verify
 PROJECTS=(
   "ts-npm|https://github.com/sindresorhus/ky|node_modules|npm install --no-audit --no-fund --loglevel=error|source/index.ts|npx tsc --noEmit"
+  "ts-pnpm|https://github.com/antfu/ni|node_modules|pnpm install --frozen-lockfile --reporter=silent|src/index.ts|pnpm run build >/dev/null"
   "c-cmake|https://github.com/DaveGamble/cJSON|build|cmake -S . -B build -G Ninja -DENABLE_CJSON_TEST=On >/dev/null && cmake --build build -j2 >/dev/null|cJSON.c|cmake --build build -j2 >/dev/null && ctest --test-dir build -Q"
   "cpp-cmake|https://github.com/fmtlib/fmt|build|cmake -S . -B build -G Ninja -DFMT_TEST=ON >/dev/null && cmake --build build -j2 >/dev/null|src/format.cc|cmake --build build -j2 >/dev/null && ctest --test-dir build -Q"
 )
@@ -35,7 +36,10 @@ for p in "${PROJECTS[@]}"; do
   layers=$("$TSRC" ws warm "$repo" HEAD "$d/snap" "$d/cache")
   "$TSRC" ws create "$repo" HEAD "$d/snap" "$d/agent" >/dev/null
   read -r agent_s agent_rc < <(secs "$TSRC" ws run "$d/agent" --layer "$layers" sh -c "$cycle")
-  printf '{"project":"%s","cold_s":%.1f,"cold_rc":%s,"cold_mb":%s,"warm_once_s":%.1f,"warm_rc":%s,"warm_mb":%s,"agent_s":%.1f,"agent_rc":%s,"agent_mb":%s}\n' \
-    "$name" "$cold_s" "$cold_rc" "$(mb "$d/cold/u" "$d/cold/layers")" "$warm_s" "$warm_rc" "$(mb "$d/cache")" \
+  # The prepare step alone over the warm layer: what an agent pays before its first change.
+  "$TSRC" ws create "$repo" HEAD "$d/snap" "$d/inst" >/dev/null
+  read -r inst_s inst_rc < <(secs "$TSRC" ws run "$d/inst" --layer "$layers" sh -c "$prepare")
+  printf '{"project":"%s","prepare_s":%.2f,"prepare_rc":%s,"prepare_mb":%s,"cold_s":%.1f,"cold_rc":%s,"cold_mb":%s,"warm_once_s":%.1f,"warm_rc":%s,"warm_mb":%s,"agent_s":%.1f,"agent_rc":%s,"agent_mb":%s}\n' \
+    "$name" "$inst_s" "$inst_rc" "$(mb "$d/inst/u" "$d/inst/layers")" "$cold_s" "$cold_rc" "$(mb "$d/cold/u" "$d/cold/layers")" "$warm_s" "$warm_rc" "$(mb "$d/cache")" \
     "$agent_s" "$agent_rc" "$(mb "$d/agent/u" "$d/agent/layers")" | tee -a "$OUT"
 done

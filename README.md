@@ -145,6 +145,7 @@ Claude Code (Sonnet) run headless with a tool allowlist; the other benchmarks re
 |---------|--------|------|
 | **Real agents, real build** | Tomorrow Source workspaces: 4.2 min against 31.0 min for Git worktrees with a warm sccache, 16/16 tasks in both, −9% cost, −69% disk | [0012](docs/benchmarks/0012-real-agents-build.md) |
 | Warm layers beyond Rust | One agent cycle over a warm layer: fmt (C++) 135 s → 9.8 s, ky (npm) 18.3 s → 4.2 s and 178 MB → 2 MB | [0015](docs/benchmarks/0015-warm-layers-beyond-rust.md) |
+| pnpm in a warm layer | Install over the warm layer with a shared store: 0.54 s and 2 MB; agent cycle 42 s → 3.1 s | [0016](docs/benchmarks/0016-pnpm-warm-layer.md) |
 | **The `tsrc` binary** | Reproduces the prototype on fd: 3.7 min, 8/8, $1.18 with `tsrc ws` and `tsrc integrate` | [0014](docs/benchmarks/0014-tsrc-binary.md) |
 | **Real agents, large workspace** | Tomorrow Code, 2 agents: 10.4 min against 18.5 min, 8/8 in both, +4% cost, −84% disk; 4 agents in worktrees ran out of memory | [0013](docs/benchmarks/0013-real-agents-large-workspace.md) |
 | **Real agents, no build** | Plain worktrees with `merge=union` match Tomorrow Source; on such repositories, workspaces bring nothing | [0011](docs/benchmarks/0011-real-agents-sync-union.md) |
