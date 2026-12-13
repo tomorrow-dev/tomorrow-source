@@ -1,8 +1,8 @@
 //! `tsrc`: workspaces for coding agents.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -128,6 +128,18 @@ fn fuse_binary() -> Result<PathBuf> {
     Ok(std::env::current_exe()?.with_file_name("tsrc-fs"))
 }
 
+/// The build layers of `rev`: those of its `tsrc.toml`, or, without one, those guessed from its lockfiles.
+fn build_layers(repo: &Path, rev: &str) -> Result<tsrc_config::Build> {
+    let git = |args: &[&str]| Command::new("git").arg("--git-dir").arg(repo).args(args).stderr(Stdio::null()).output();
+    let text = git(&["show", &format!("{rev}:tsrc.toml")]).context("read tsrc.toml")?;
+    if text.status.success() {
+        return Ok(tsrc_config::Config::parse(&String::from_utf8_lossy(&text.stdout))?.build);
+    }
+    Ok(tsrc_config::Build::detect(|f| {
+        git(&["cat-file", "-e", &format!("{rev}:{f}")]).is_ok_and(|o| o.status.success())
+    }))
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
@@ -162,7 +174,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .args(["ws", "run"])
                 .arg(&ws.dir)
                 .args(["git", "update-index", "-q", "--refresh"])
-                .stdout(std::process::Stdio::null())
+                .stdout(Stdio::null())
                 .status()
                 .context("refresh the index")?;
             println!("{}", ws.dir.display());
@@ -191,16 +203,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(if moved { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         Ws::Warm { repo, rev, snapshot, cache } => {
-            let text = Command::new("git")
-                .arg("--git-dir")
-                .arg(&repo)
-                .args(["show", &format!("{rev}:tsrc.toml")])
-                .output()
-                .context("read tsrc.toml")?;
-            let config = tsrc_config::Config::parse(&String::from_utf8_lossy(&text.stdout))?;
+            let build = build_layers(&repo, &rev)?;
             let exe = std::env::current_exe()?;
             let mut layers = Vec::new();
-            for l in &config.build.layer {
+            for l in &build.layer {
                 let dir = tsrc_ws::warm(&repo, &rev, &snapshot, l, &cache, &exe)?;
                 layers.push(format!("{}={}", l.dir, dir.display()));
             }

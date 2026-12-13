@@ -104,6 +104,37 @@ pub struct BuildLayer {
     pub key: Vec<String>,
 }
 
+/// What tsrc guesses when a repository has no `tsrc.toml`: the first file of each row present at the revision declares
+/// that row's layer, keyed on that file. One layer per directory: rows sharing a directory are in order of preference.
+/// Ecosystems without a repository-local output (Go: global module and build caches) have no row. Extend here.
+const DETECTED: &[(&str, &str, &str)] = &[
+    ("pnpm-lock.yaml", "node_modules", "pnpm install --frozen-lockfile"),
+    ("bun.lock", "node_modules", "bun install --frozen-lockfile"),
+    ("bun.lockb", "node_modules", "bun install --frozen-lockfile"),
+    ("yarn.lock", "node_modules", "yarn install --frozen-lockfile"),
+    ("package-lock.json", "node_modules", "npm ci --no-audit --no-fund"),
+    ("Cargo.lock", "target", "cargo test --no-run --locked"),
+    ("uv.lock", ".venv", "uv sync --frozen"),
+    ("poetry.lock", ".venv", "POETRY_VIRTUALENVS_IN_PROJECT=true poetry install --no-root"),
+    ("requirements.txt", ".venv", "python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt"),
+    ("composer.lock", "vendor", "composer install --no-interaction"),
+    ("CMakeLists.txt", "build", "cmake -S . -B build -G Ninja && cmake --build build"),
+];
+
+impl Build {
+    /// The layers guessed from the files of a repository without `tsrc.toml`; `exists` tells whether a file is at its
+    /// root. Empty for an unknown repository, which then runs without layers.
+    pub fn detect(exists: impl Fn(&str) -> bool) -> Self {
+        let mut layer: Vec<BuildLayer> = Vec::new();
+        for &(file, dir, warm) in DETECTED {
+            if !layer.iter().any(|l| l.dir == dir) && exists(file) {
+                layer.push(BuildLayer { dir: dir.into(), warm: warm.into(), key: vec![file.into()] });
+            }
+        }
+        Self { layer }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +163,13 @@ mod tests {
             c.build.layer,
             [BuildLayer { dir: "target".into(), warm: "cargo test --no-run".into(), key: vec!["Cargo.lock".into()] }]
         );
+    }
+
+    #[test]
+    fn detects_layers() {
+        let b = Build::detect(|f| ["pnpm-lock.yaml", "package-lock.json", "Cargo.lock"].contains(&f));
+        let found: Vec<_> = b.layer.iter().map(|l| (l.dir.as_str(), l.key[0].as_str())).collect();
+        assert_eq!(found, [("node_modules", "pnpm-lock.yaml"), ("target", "Cargo.lock")]);
+        assert!(Build::detect(|_| false).layer.is_empty());
     }
 }
