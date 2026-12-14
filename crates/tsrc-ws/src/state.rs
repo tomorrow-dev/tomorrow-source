@@ -249,7 +249,8 @@ impl State {
                 && !used.iter().any(|u| fs::canonicalize(&path).is_ok_and(|p| &p == u))
                 && entry.metadata()?.modified()? < recent;
             if leftover || unused {
-                fs::remove_dir_all(&path).with_context(|| format!("remove {}", path.display()))?;
+                if entry.file_type()?.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }
+                    .with_context(|| format!("remove {}", path.display()))?;
                 removed.push(path);
             }
         }

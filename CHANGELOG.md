@@ -81,5 +81,14 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Snapshots are the commit's tree (`checkout-index`), not `git archive`'s export: files marked `export-ignore` or
+  `export-subst` are no longer missing or rewritten, so agents no longer start on a dirty tree.
+- `tsrc ws refresh` reads paths NUL-separated: overlaps on non-ASCII paths are found and their index entries stay
+  right, and no command line holds every changed path. A workspace on a branch moves its branch instead of
+  detaching, and the snapshot is named after the commit resolved once.
+- `tsrc ws destroy`, `switch`, `refresh` and `status` refuse a directory that is not a workspace.
+- Package stores and admission slots are per user (`~/.cache/tsrc`, `$XDG_RUNTIME_DIR/tsrc`), never a shared `/tmp`
+  path another user could create first.
+- `tsrc --help` describes `log` and `integrate` correctly.
 - Commands in a workspace run without the host's rustc wrapper (sccache), whose server cannot see the workspace.
 - Every mount (`run`, `hold`, `warm`) recreates a missing work directory.

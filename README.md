@@ -198,7 +198,7 @@ The full list is in the [roadmap](docs/backlog.md).
 
 Linux with unprivileged user namespaces, Git, Python 3, Rust and `fusermount3`. Every script runs at the lowest CPU
 and I/O priority and works on copies under `/tmp`, never on the repository you point it at. Real-agent benchmarks run
-Claude Code through your subscription (`TSRC_AGENT_CMD`, default `sam-claude`), never with bypassed permissions.
+Claude Code through your subscription (`TSRC_AGENT_CMD`, default `claude`), never with bypassed permissions.
 
 ```sh
 # Real agents, real build (bench 0012)

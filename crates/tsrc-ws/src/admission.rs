@@ -64,12 +64,12 @@ fn default_slots() -> usize {
     std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).max(1))
 }
 
-/// Shared by every workspace of the user: `$XDG_RUNTIME_DIR/tsrc/slots`, or a directory per user under `/tmp`.
+/// Shared by every workspace of the user, and only by them: `$XDG_RUNTIME_DIR/tsrc/slots`, else under the user's
+/// cache ([`crate::cache_root`]). Never a fixed name in `/tmp`, which another user could create first.
 fn slot_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(
-        || PathBuf::from(format!("/tmp/tsrc-slots-{}", nix::unistd::getuid())),
-        |d| PathBuf::from(d).join("tsrc/slots"),
-    )
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| crate::cache_root().join("slots"), |d| PathBuf::from(d).join("tsrc/slots"))
 }
 
 /// `MemAvailable` from `/proc/meminfo`, in bytes.

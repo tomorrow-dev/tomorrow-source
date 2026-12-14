@@ -25,6 +25,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -42,8 +43,17 @@ pub use state::{State, check_name, is_name};
 /// Where every workspace is mounted, inside its own mount namespace.
 pub const DEFAULT_WORK: &str = "/tmp/tsrc-work";
 
-/// Where package managers keep their global stores for workspaces, shared by all of them; `TSRC_CACHE` overrides.
-pub const DEFAULT_CACHE: &str = "/tmp/tsrc-cache";
+/// Where package managers keep their global stores for workspaces, shared by all of the user's workspaces:
+/// `TSRC_CACHE`, else `$XDG_CACHE_HOME/tsrc`, else `~/.cache/tsrc`. Per user: a store other users can write to would
+/// let them choose the packages this user installs.
+#[must_use]
+pub fn cache_root() -> PathBuf {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    env("TSRC_CACHE")
+        .or_else(|| env("XDG_CACHE_HOME").map(|d| d.join("tsrc")))
+        .or_else(|| env("HOME").map(|h| h.join(".cache/tsrc")))
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/tsrc-cache-{}", getuid())))
+}
 
 /// Package managers whose global store must stay at one fixed path for every workspace and warm build, or an
 /// install over a warm layer refetches everything (pnpm rejects a `node_modules` made with another store). Variable
@@ -62,7 +72,7 @@ const STORE_ENV: &[(&str, &str)] = &[
 /// `RUSTC_WRAPPER` overrides `build.rustc-wrapper` from any Cargo config. `TSRC_KEEP_RUSTC_WRAPPER=1` keeps it, for a
 /// wrapper that runs in-process.
 fn with_stores(mut cmd: Command) -> Command {
-    let root = std::env::var_os("TSRC_CACHE").map_or_else(|| PathBuf::from(DEFAULT_CACHE), PathBuf::from);
+    let root = cache_root();
     for (var, dir) in STORE_ENV {
         if std::env::var_os(var).is_none() {
             cmd.env(var, root.join(dir));
@@ -157,6 +167,18 @@ impl Workspace {
         ensure!(status.success(), "git read-tree {sha} failed");
         fs::rename(&tmp, &dir).with_context(|| format!("move the new workspace to {}", dir.display()))?;
         Ok(Self { dir, work: work.to_path_buf() })
+    }
+
+    /// Check that the directory is a workspace (`tsrc ws create` made it), before anything acts on it: a mistyped path
+    /// must never be deleted or rewritten.
+    ///
+    /// # Errors
+    /// If one of the files every workspace has is missing.
+    pub fn check(&self) -> Result<()> {
+        for f in ["sha", "lower", "git/commondir", "git/HEAD", "u/.git"] {
+            ensure!(self.dir.join(f).is_file(), "{} is not a tsrc workspace (no {f})", self.dir.display());
+        }
+        Ok(())
     }
 
     /// The commit the workspace was created on.
@@ -320,7 +342,7 @@ impl Workspace {
         let repo = fs::canonicalize(repo)?;
         let gitdir = self.dir.join("git");
         let old = self.base()?;
-        let new = git(&repo, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
+        let new = resolve(&repo, rev)?;
         if new == old {
             return Ok(Refresh::UpToDate);
         }
@@ -329,11 +351,13 @@ impl Workspace {
         }
         let mut touched = Vec::new();
         touched_paths(&self.dir.join("u"), Path::new(""), &mut touched)?;
-        let changed = git(&repo, &["diff", "--name-only", "--no-renames", &old, &new])?;
+        // Paths are NUL-separated raw bytes: never quoted, whatever their characters.
+        let diff = git_bytes(&repo, &["diff", "-z", "--name-only", "--no-renames", &old, &new])?;
+        let changed: Vec<&[u8]> = diff.split(|&b| b == 0).filter(|p| !p.is_empty()).collect();
         let overlap: Vec<String> = changed
-            .lines()
-            .filter(|c| touched.iter().any(|t| Path::new(c).starts_with(t)))
-            .map(str::to_owned)
+            .iter()
+            .filter(|c| touched.iter().any(|t| Path::new(OsStr::from_bytes(c)).starts_with(t)))
+            .map(|c| String::from_utf8_lossy(c).into_owned())
             .collect();
         if !overlap.is_empty() {
             return Ok(Refresh::Overlap { paths: overlap });
@@ -342,30 +366,47 @@ impl Workspace {
             extract_snapshot(&repo, &new, snapshot)?;
         }
         // The agent did not touch these paths, so their index entries are still those of `old`: point them at `new`
-        // (or drop them), and leave every other entry, the agent's staged work included, as it is.
-        let mut info = String::new();
-        let mut args = vec!["ls-tree", "-r", "--full-tree", new.as_str(), "--"];
-        args.extend(changed.lines());
-        let present = git(&repo, &args)?;
+        // (or drop them), and leave every other entry, the agent's staged work included, as it is. The whole tree is
+        // listed and filtered here, so no command line has to hold every changed path.
+        let wanted: std::collections::HashSet<&[u8]> = changed.iter().copied().collect();
+        let tree = git_bytes(&repo, &["ls-tree", "-r", "-z", "--full-tree", &new])?;
+        let mut info = Vec::new();
         let mut kept = std::collections::HashSet::new();
-        for line in present.lines() {
-            let (meta, path) = line.split_once('\t').context("ls-tree output")?;
+        for entry in tree.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            let tab = entry.iter().position(|&b| b == b'\t').context("ls-tree output")?;
+            let (meta, path) = (&entry[..tab], &entry[tab + 1..]);
+            if !wanted.contains(path) {
+                continue;
+            }
+            let meta = std::str::from_utf8(meta)?;
             let mut f = meta.split(' ');
             let (mode, sha) = (f.next().unwrap_or_default(), f.nth(1).unwrap_or_default());
-            writeln!(info, "{mode} {sha}\t{path}")?;
+            info.extend_from_slice(format!("{mode} {sha}\t").as_bytes());
+            info.extend_from_slice(path);
+            info.push(0);
             kept.insert(path);
         }
-        for path in changed.lines().filter(|p| !kept.contains(p)) {
-            writeln!(info, "0 0000000000000000000000000000000000000000\t{path}")?;
+        for path in changed.iter().filter(|p| !kept.contains(*p)) {
+            info.extend_from_slice(b"0 0000000000000000000000000000000000000000\t");
+            info.extend_from_slice(path);
+            info.push(0);
         }
         let mut child = Command::new("git")
             .env("GIT_DIR", &gitdir)
-            .args(["update-index", "--index-info"])
+            .args(["update-index", "-z", "--index-info"])
             .stdin(Stdio::piped())
             .spawn()?;
-        std::io::Write::write_all(&mut child.stdin.take().context("update-index stdin")?, info.as_bytes())?;
+        std::io::Write::write_all(&mut child.stdin.take().context("update-index stdin")?, &info)?;
         ensure!(child.wait()?.success(), "git update-index --index-info failed");
-        fs::write(gitdir.join("HEAD"), format!("{new}\n"))?;
+        // A workspace on a branch keeps it: the branch moves from the old base to the new one, as long as nobody else
+        // moved it meanwhile. A detached workspace moves its head.
+        match self.branch()? {
+            Some(b) => {
+                git(&repo, &["update-ref", &format!("refs/heads/{b}"), &new, &old])
+                    .with_context(|| format!("move branch {b} from {old} to {new}"))?;
+            }
+            None => fs::write(gitdir.join("HEAD"), format!("{new}\n"))?,
+        }
         fs::write(self.dir.join("lower"), format!("{}\n", fs::canonicalize(snapshot)?.display()))?;
         fs::write(self.dir.join("sha"), format!("{new}\n"))?;
         Ok(Refresh::Moved { from: old, to: new })
@@ -375,8 +416,9 @@ impl Workspace {
     /// deletion runs in a user namespace where the real user is root.
     ///
     /// # Errors
-    /// If the directory cannot be deleted.
+    /// If the directory is not a workspace or cannot be deleted.
     pub fn destroy(self) -> Result<()> {
+        self.check()?;
         let (uid, gid) = (getuid(), getgid());
         unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
         map_ids((uid, gid), ROOT)?;
@@ -1010,20 +1052,40 @@ fn overlay(lower: &Path, upper: &Path, workdir: &Path, target: &Path) -> Result<
         .with_context(|| format!("mount overlay on {} ({data})", target.display()))
 }
 
+/// Write the tree of commit `sha` to `snapshot`, exactly as a checkout would: from a temporary index with
+/// `checkout-index`, so `export-ignore` and `export-subst` (which `git archive` applies) change nothing.
 fn extract_snapshot(repo: &Path, sha: &str, snapshot: &Path) -> Result<()> {
     let tmp = snapshot.with_extension(format!("tmp-{}", std::process::id()));
     fs::create_dir_all(&tmp)?;
-    let mut archive =
-        Command::new("git").arg("--git-dir").arg(repo).args(["archive", sha]).stdout(Stdio::piped()).spawn()?;
-    let stdout = archive.stdout.take().context("git archive stdout")?;
-    let tar = Command::new("tar").arg("-x").arg("-C").arg(&tmp).stdin(stdout).status()?;
-    ensure!(archive.wait()?.success() && tar.success(), "extract {sha} to {}", tmp.display());
+    // Inside the directory being built, removed before it becomes the snapshot: a crash leaves nothing beside it.
+    let index = tmp.join(".tsrc-index");
+    let checkout = |args: &[&str]| {
+        Command::new("git")
+            .arg("--git-dir")
+            .arg(repo)
+            .arg("--work-tree")
+            .arg(&tmp)
+            .env("GIT_INDEX_FILE", &index)
+            .args(args)
+            .status()
+    };
+    let ok = checkout(&["read-tree", sha])?.success() && checkout(&["checkout-index", "--all", "--force"])?.success();
+    let _ = fs::remove_file(&index);
+    ensure!(ok, "extract {sha} to {}", tmp.display());
     // Another workspace may have extracted the same snapshot meanwhile: keep the first one.
     if fs::rename(&tmp, snapshot).is_err() {
         fs::remove_dir_all(&tmp)?;
         ensure!(snapshot.is_dir(), "snapshot {} could not be created", snapshot.display());
     }
     Ok(())
+}
+
+fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let out = Command::new("git").arg("--git-dir").arg(repo).args(args).output()?;
+    if !out.status.success() {
+        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(out.stdout)
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
