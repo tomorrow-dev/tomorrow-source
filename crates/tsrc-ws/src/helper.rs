@@ -2,8 +2,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Context;
 
+use crate::error::{Result, ensure};
 use crate::layer::Layer;
 use crate::workspace::Workspace;
 
@@ -15,10 +16,18 @@ impl Workspace {
     /// current binary (`/proc/self/exe`) as a helper, which enters the namespaces in a fresh single-threaded process
     /// and then behaves as [`Workspace::run`]. Nothing runs between fork and exec. The host binary must call
     /// [`run_helper`] at the top of `main`, before any thread starts. The helper exits with the command's code, or
-    /// 127 after printing the error if the workspace cannot be set up.
+    /// 125 after printing the error if the workspace cannot be set up.
     #[must_use]
-    pub fn command<S: AsRef<OsStr>>(&self, layers: &[Layer], cmd: &[S], fuse_binary: &Path) -> Command {
+    pub fn command<S: AsRef<OsStr>>(
+        &self,
+        layers: &[Layer],
+        cmd: &[S],
+        fuse_binary: &Path,
+        env: &[(String, String)],
+    ) -> Command {
         let mut c = helper_command("run", self);
+        // Inherited by the helper, which passes its environment on to the command.
+        c.envs(env.iter().cloned());
         c.arg(fuse_binary).arg(layers.len().to_string());
         for l in layers {
             c.arg(&l.dir).arg(&l.base);
@@ -74,7 +83,7 @@ impl HelperCall {
 
     fn execute(self) -> Result<i32> {
         match self {
-            Self::Run { ws, work, fuse, layers, cmd } => Workspace::open(ws, work).run(&layers, &cmd, &fuse),
+            Self::Run { ws, work, fuse, layers, cmd } => Workspace::open(ws, work).run(&layers, &cmd, &fuse, &[]),
             Self::Destroy { ws, work } => Workspace::open(ws, work).destroy().map(|()| 0),
         }
     }
@@ -89,7 +98,7 @@ pub fn run_helper() -> Option<i32> {
         Ok(code) => code,
         Err(e) => {
             eprintln!("tsrc-ws: {e:#}");
-            127
+            125
         }
     })
 }
@@ -102,7 +111,7 @@ mod tests {
     fn helper_arguments_round_trip() {
         let ws = Workspace::open("/ws dir", "/tmp/w");
         let layers = [Layer { dir: "target".into(), base: "/warm/a b".into() }];
-        let c = ws.command(&layers, &["sh", "-c", "echo hi"], Path::new("tsrc-fuse"));
+        let c = ws.command(&layers, &["sh", "-c", "echo hi"], Path::new("tsrc-fuse"), &[]);
         assert_eq!(c.get_program(), "/proc/self/exe");
         let call = HelperCall::parse(c.get_args().map(OsStr::to_os_string)).unwrap().unwrap();
         assert_eq!(

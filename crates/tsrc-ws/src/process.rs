@@ -4,10 +4,11 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::Context;
 use nix::sched::{CloneFlags, setns, unshare};
 use nix::unistd::{Gid, Uid, getgid, getuid};
 
+use crate::error::Result;
 use crate::git::read_line;
 use crate::workspace::Workspace;
 
@@ -59,17 +60,11 @@ pub(crate) const ROOT: (Uid, Gid) = (Uid::from_raw(0), Gid::from_raw(0));
 /// Run `cmd` as the real user inside the workspace that process `holder` holds ([`Workspace::hold`]), in `work`.
 /// Replaces the current process; only returns on error. The calling process must be single-threaded.
 ///
-/// # Errors
-/// If the holder's namespaces cannot be entered or `cmd` cannot be executed.
-pub fn exec<S: AsRef<OsStr>>(holder: u32, work: &Path, cmd: &[S]) -> Result<std::convert::Infallible> {
-    exec_env(holder, work, cmd, &[])
-}
-
-/// [`exec`], with `env` added to the command's environment (the `[env]` of `tsrc.toml`).
+/// `env` is added to the command's environment (the `[env]` of `tsrc.toml`).
 ///
 /// # Errors
-/// As [`exec`].
-pub fn exec_env<S: AsRef<OsStr>>(
+/// If the holder's namespaces cannot be entered or `cmd` cannot be executed.
+pub fn exec<S: AsRef<OsStr>>(
     holder: u32,
     work: &Path,
     cmd: &[S],
@@ -85,7 +80,7 @@ pub fn exec_env<S: AsRef<OsStr>>(
     unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
     map_ids(ROOT, (uid, gid))?;
     let err = with_stores(Command::new(program)).envs(env.iter().cloned()).args(args).exec();
-    Err(err).with_context(|| format!("exec {}", program.as_ref().display()))
+    Err(anyhow::Error::from(err).context(format!("exec {}", program.as_ref().display())).into())
 }
 
 /// The workspace that process `holder` holds at `work`, found from the host through its `.git` file.

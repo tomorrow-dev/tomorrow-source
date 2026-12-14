@@ -36,7 +36,8 @@ command. Current design: `docs/adr/0003-*.md`. Tracker: `docs/backlog.md`.
 - Overlay workdir contains a mode-000 `work/` owned by the namespace root: delete with `unshare -r rm -rf`.
 - `pkill -f <pattern>` matches the calling shell too: use a bracket trick (`'si[m]\.py'`).
 - `bench/tsrc-fs` keeps its own empty `rustfmt.toml`: the root one (width 120) must not reformat it.
-- `tsrc ws run` unshares in-process: it must stay single-threaded before `exec`.
+- `tsrc ws run` unshares in-process: it must stay single-threaded before `exec`. `main` calls
+  `tsrc_ws::run_helper()` first: `create` and `warm` re-execute the binary as the namespace helper.
 - `git read-tree -m` checks the work tree: `tsrc ws refresh` rewrites index entries with `update-index --index-info`.
 - `tsrc ws run --cpu/--memory`, `hold --cpu/--memory` and `exec` into a budgeted holder re-execute themselves under
   `systemd-run --user --scope` (`TSRC_SCOPED` stops the loop); an admitted heavy `exec` re-runs with `TSRC_ADMITTED`.

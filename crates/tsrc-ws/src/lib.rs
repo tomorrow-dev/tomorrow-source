@@ -23,6 +23,7 @@
 //! Named workspaces live under the repository's state root ([`State`], ADR 0005).
 
 pub mod admission;
+mod error;
 mod git;
 mod helper;
 mod layer;
@@ -35,14 +36,15 @@ mod upper;
 mod warm;
 mod workspace;
 
-pub use git::resolve;
+pub use error::{Error, Result};
+pub use git::resolve_commit;
 pub use helper::run_helper;
 pub use layer::Layer;
-pub use process::{cache_root, exec, exec_env, holder_workspace};
+pub use process::{cache_root, exec, holder_workspace};
 pub use refresh::Refresh;
-pub use state::{State, Target, check_name, is_name};
+pub use state::{HolderLock, State, Target, check_name};
 pub use summary::{LayerState, Summary};
-pub use warm::{build_layers, gc, layer_freshness, warm};
+pub use warm::{build_layers, gc_warm_cache, layer_freshness, warm};
 pub use workspace::{Backend, Workspace};
 
 /// Where every workspace is mounted, inside its own mount namespace.

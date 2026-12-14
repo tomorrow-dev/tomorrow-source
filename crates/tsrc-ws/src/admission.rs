@@ -7,22 +7,35 @@ use std::fs::{self, File};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Context;
 use nix::fcntl::{Flock, FlockArg};
 use tsrc_config::Admission;
 
+use crate::error::Result;
+
 /// A slot, held until dropped.
-pub type Slot = Flock<File>;
+#[derive(Debug)]
+pub struct Slot(#[allow(dead_code, reason = "held for its lock")] Flock<File>);
 
 /// How long to wait between two looks at the slots and the memory.
 const POLL: Duration = Duration::from_secs(1);
 
-/// Wait for a free slot, then for `MemAvailable` to reach the threshold, and return the slot. Says once on stderr
-/// that it waits.
+/// What [`admit`] is waiting for, told once each to its `on_wait`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Wait {
+    /// All `slots` slots are taken.
+    Slot { slots: usize },
+    /// The slot is taken; `bytes` of memory must be available first.
+    Memory { bytes: u64 },
+}
+
+/// Wait for a free slot, then for `MemAvailable` to reach the threshold, and return the slot. `on_wait` is told once
+/// for each thing it waits for.
 ///
 /// # Errors
 /// If the slot directory cannot be used or the configuration is invalid.
-pub fn admit(admission: &Admission) -> Result<Slot> {
+pub fn admit(admission: &Admission, mut on_wait: impl FnMut(Wait)) -> Result<Slot> {
     let slots = admission.slots.unwrap_or_else(default_slots).max(1);
     // Never more than half the machine's memory: a threshold above what can ever be free would wait forever.
     let min = admission.min_available_bytes()?.min(meminfo("MemTotal:")? / 2);
@@ -34,7 +47,7 @@ pub fn admit(admission: &Admission) -> Result<Slot> {
             break slot;
         }
         if !said {
-            eprintln!("tsrc: heavy command waiting for one of {slots} slots");
+            on_wait(Wait::Slot { slots });
             said = true;
         }
         std::thread::sleep(POLL);
@@ -42,7 +55,7 @@ pub fn admit(admission: &Admission) -> Result<Slot> {
     let mut said = false;
     while mem_available()? < min {
         if !said {
-            eprintln!("tsrc: heavy command waiting for {} MB of available memory", min >> 20);
+            on_wait(Wait::Memory { bytes: min });
             said = true;
         }
         std::thread::sleep(POLL);
@@ -54,7 +67,7 @@ fn try_slot(dir: &std::path::Path, slots: usize) -> Result<Option<Slot>> {
     for i in 0..slots {
         let file = File::create(dir.join(format!("slot-{i}")))?;
         if let Ok(slot) = Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-            return Ok(Some(slot));
+            return Ok(Some(Slot(slot)));
         }
     }
     Ok(None)

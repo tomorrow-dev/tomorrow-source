@@ -3,8 +3,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Child, Command};
 
-use anyhow::{Context, Result, bail};
+use anyhow::Context;
 use nix::mount::{MsFlags, mount};
+
+use crate::error::{Result, bail};
 
 /// Start the FUSE server on `target` and wait until it is mounted.
 pub(crate) fn mount_fuse(binary: &Path, lower: &Path, upper: &Path, target: &Path) -> Result<Child> {
@@ -62,5 +64,6 @@ pub(crate) fn overlay(lower: &Path, upper: &Path, workdir: &Path, target: &Path)
         workdir.display()
     );
     mount(Some("tsrc"), target, Some("overlay"), MsFlags::empty(), Some(data.as_str()))
-        .with_context(|| format!("mount overlay on {} ({data})", target.display()))
+        .with_context(|| format!("mount overlay on {} ({data})", target.display()))?;
+    Ok(())
 }

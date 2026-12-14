@@ -99,7 +99,7 @@ the nice-to-haves go to 0.2.
   `EISDIR`, `ENOTDIR`); servers outlive their parent (unmount when it dies, kill and wait on every error path); no
   panic on a failed mount; English comments. `tsrc ws switch` is documented as experimental; `forget` and rename flags
   go to 0.2.
-- **F4, the API hosts pin**: typed errors per crate (`thiserror`); `#[non_exhaustive]` and private fields with
+- **F4, the API hosts pin**: **done** (2026-12-14). Typed errors per crate (`thiserror`); `#[non_exhaustive]` and private fields with
   accessors; newtypes instead of `nix` lock types; `State::create(name, rev, branch)` with the branch check, index
   and path registration now in the CLI; `Workspace::command` with `[env]`; `warm` without the CLI binary; no hidden
   environment inputs or stderr output in the libraries; one name per idea (`resolve`, `gc`, `run`/`run_env`), no dead

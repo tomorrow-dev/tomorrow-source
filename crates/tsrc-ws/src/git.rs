@@ -2,13 +2,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::Context;
+
+use crate::error::{Result, bail, ensure};
 
 /// The commit `rev` names in the repository whose git dir is `repo`.
 ///
 /// # Errors
 /// If `rev` does not name a commit.
-pub fn resolve(repo: &Path, rev: &str) -> Result<String> {
+pub fn resolve_commit(repo: &Path, rev: &str) -> Result<String> {
     git(repo, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])
 }
 

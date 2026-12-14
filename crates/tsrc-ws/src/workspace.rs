@@ -5,13 +5,14 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Context;
 use nix::fcntl::{FcntlArg, FdFlag, Flock, FlockArg, fcntl};
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, unshare};
 use nix::unistd::{getgid, getuid};
 
-use crate::git::{extract_snapshot, git, read_line, resolve, scratch_dir, show};
+use crate::error::{Error, Result, ensure};
+use crate::git::{extract_snapshot, git, read_line, resolve_commit, scratch_dir, show};
 use crate::layer::Layer;
 use crate::mount::{FuseServer, mount_fuse, overlay};
 use crate::process::{ROOT, exit_code, map_ids, with_stores};
@@ -22,11 +23,23 @@ use crate::warm::layer_freshness;
 /// A workspace directory.
 #[derive(Clone, Debug)]
 pub struct Workspace {
-    pub dir: PathBuf,
-    pub work: PathBuf,
+    pub(crate) dir: PathBuf,
+    pub(crate) work: PathBuf,
 }
 
 impl Workspace {
+    /// The workspace's directory on the host.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Where the workspace is mounted, inside its mount namespace.
+    #[must_use]
+    pub fn work(&self) -> &Path {
+        &self.work
+    }
+
     /// Open an existing workspace, mounted at `work`.
     #[must_use]
     pub fn open(dir: impl Into<PathBuf>, work: impl Into<PathBuf>) -> Self {
@@ -40,8 +53,10 @@ impl Workspace {
     /// If Git fails, or a file cannot be written.
     pub fn create(repo: &Path, rev: &str, snapshot: &Path, dir: &Path, work: &Path) -> Result<Self> {
         let repo = fs::canonicalize(repo).with_context(|| format!("repository {}", repo.display()))?;
-        let sha = resolve(&repo, rev)?;
-        ensure!(!dir.exists(), "{} already exists", dir.display());
+        let sha = resolve_commit(&repo, rev)?;
+        if dir.exists() {
+            return Err(Error::Exists { path: dir.to_path_buf() });
+        }
         if snapshot.exists() {
             // Marks the snapshot as just used, so that `State::gc` keeps it while this workspace is being made.
             let _ = File::open(snapshot).and_then(|f| f.set_modified(std::time::SystemTime::now()));
@@ -79,7 +94,9 @@ impl Workspace {
     /// If one of the files every workspace has is missing.
     pub fn check(&self) -> Result<()> {
         for f in ["sha", "lower", "git/commondir", "git/HEAD", "u/.git"] {
-            ensure!(self.dir.join(f).is_file(), "{} is not a tsrc workspace (no {f})", self.dir.display());
+            if !self.dir.join(f).is_file() {
+                return Err(Error::NotAWorkspace { dir: self.dir.clone(), missing: f });
+            }
         }
         Ok(())
     }
@@ -122,9 +139,7 @@ impl Workspace {
     /// If the workspace is being changed (`destroy`, `switch`, `refresh`).
     pub(crate) fn lock_shared(&self) -> Result<Flock<File>> {
         let file = File::create(self.dir.join("lock"))?;
-        Flock::lock(file, FlockArg::LockSharedNonblock).map_err(|_| {
-            anyhow::anyhow!("workspace {} is being changed (destroy, switch or refresh)", self.dir.display())
-        })
+        Flock::lock(file, FlockArg::LockSharedNonblock).map_err(|_| Error::BeingChanged { dir: self.dir.clone() })
     }
 
     /// Take the workspace's lock, exclusive: for what changes the workspace underneath its mounts.
@@ -133,9 +148,7 @@ impl Workspace {
     /// If a `run`, `hold` or `exec` uses the workspace.
     pub(crate) fn lock_exclusive(&self) -> Result<Flock<File>> {
         let file = File::create(self.dir.join("lock"))?;
-        Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| {
-            anyhow::anyhow!("workspace {} is in use (a run, hold or exec): stop it first", self.dir.display())
-        })
+        Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| Error::InUse { dir: self.dir.clone() })
     }
 
     /// Whether something has the workspace mounted.
@@ -152,17 +165,11 @@ impl Workspace {
     /// The calling process must be single-threaded: the kernel refuses to move a threaded process to a new user
     /// namespace.
     ///
-    /// # Errors
-    /// If a namespace or a mount cannot be set up, or `cmd` cannot be executed.
-    pub fn run<S: AsRef<OsStr>>(&self, layers: &[Layer], cmd: &[S], fuse_binary: &Path) -> Result<i32> {
-        self.run_env(layers, cmd, fuse_binary, &[])
-    }
-
-    /// [`Workspace::run`], with `env` added to the command's environment (the `[env]` of `tsrc.toml`).
+    /// `env` is added to the command's environment (the `[env]` of `tsrc.toml`, [`Workspace::env`]).
     ///
     /// # Errors
-    /// As [`Workspace::run`].
-    pub fn run_env<S: AsRef<OsStr>>(
+    /// If a namespace or a mount cannot be set up, or `cmd` cannot be executed.
+    pub fn run<S: AsRef<OsStr>>(
         &self,
         layers: &[Layer],
         cmd: &[S],
@@ -179,7 +186,7 @@ impl Workspace {
             // The command replaces this process: it inherits the workspace's lock, which lives as long as it does.
             fcntl(&*lock, FcntlArg::F_SETFD(FdFlag::empty())).context("keep the workspace lock across exec")?;
             let err = with_stores(Command::new(program)).envs(env.iter().cloned()).args(args).exec();
-            return Err(err).with_context(|| format!("exec {}", program.as_ref().display()));
+            return Err(anyhow::Error::from(err).context(format!("exec {}", program.as_ref().display())).into());
         };
         // The FUSE server must outlive the command: run it as a child, in a nested namespace as the real user.
         let status = with_stores(Command::new("unshare"))
@@ -228,7 +235,9 @@ impl Workspace {
     /// Enter new user and mount namespaces as root and mount the workspace and its layers, at `self.work`.
     pub(crate) fn mount(&self, layers: &[Layer], fuse_binary: &Path) -> Result<(Option<FuseServer>, Flock<File>)> {
         self.check()?;
-        ensure!(!self.switching(), "an interrupted `tsrc ws switch`: run it again before using the workspace");
+        if self.switching() {
+            return Err(Error::InterruptedSwitch { dir: self.dir.clone() });
+        }
         let lock = self.lock_shared()?;
         let (uid, gid) = (getuid(), getgid());
         let lower = self.lower()?;
@@ -297,7 +306,8 @@ impl Workspace {
         let (uid, gid) = (getuid(), getgid());
         unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
         map_ids((uid, gid), ROOT)?;
-        fs::remove_dir_all(&self.dir).with_context(|| format!("remove {}", self.dir.display()))
+        fs::remove_dir_all(&self.dir).with_context(|| format!("remove {}", self.dir.display()))?;
+        Ok(())
     }
 
     /// The repository the workspace shares objects and refs with.
@@ -329,7 +339,10 @@ impl Workspace {
         git(&repo, &["check-ref-format", "--branch", branch])?;
         let full = format!("refs/heads/{branch}");
         match git(&repo, &["rev-parse", "--verify", "--quiet", &full]) {
-            Ok(at) => ensure!(at == base, "branch {branch} is at {at}, not at the workspace's base {base}"),
+            Ok(at) if at != base => {
+                return Err(Error::BranchElsewhere { branch: branch.to_owned(), at, wanted: base });
+            }
+            Ok(_) => {}
             // An empty old value: create the branch only if nobody did meanwhile.
             Err(_) => drop(git(&repo, &["update-ref", &full, &base, ""])?),
         }
@@ -360,32 +373,32 @@ impl Workspace {
     ///
     /// # Errors
     /// If `tsrc.toml` does not parse or a template cannot be expanded.
-    pub fn env(&self, name: Option<&str>) -> Result<Vec<(String, String)>> {
-        let config = self.config()?;
+    pub fn env(&self, name: Option<&str>, explicit: Option<&Path>) -> Result<Vec<(String, String)>> {
+        let config = self.config(explicit)?;
         if config.env.is_empty() {
             return Ok(Vec::new());
         }
         let recorded = read_line(&self.dir.join("name")).ok();
         let base = self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = name.map(str::to_owned).or(recorded).unwrap_or(base);
-        config.env_for(&name, self.index())
+        Ok(config.env_for(&name, self.index())?)
     }
 
-    /// The configuration of the workspace's current commit ([`tsrc_config::resolve`]: `TSRC_CONFIG`, its
+    /// The configuration of the workspace's current commit ([`tsrc_config::resolve`]: `explicit`, its
     /// `tsrc.toml`, the user's file for the repository); defaults if there is none.
     ///
     /// # Errors
     /// If the chosen file does not parse.
-    pub fn config(&self) -> Result<tsrc_config::Config> {
+    pub fn config(&self, explicit: Option<&Path>) -> Result<tsrc_config::Config> {
         let in_repo = show(&self.dir.join("git"), "HEAD:tsrc.toml");
-        Ok(tsrc_config::resolve(in_repo.as_deref(), &self.repo()?)?.unwrap_or_default())
+        Ok(tsrc_config::resolve(explicit, in_repo.as_deref(), &self.repo()?)?.unwrap_or_default())
     }
 
     /// What a host needs to know about the workspace, without mounting it.
     ///
     /// # Errors
     /// If the workspace metadata cannot be read or Git fails.
-    pub fn summary(&self, name: Option<String>, holder: Option<u32>) -> Result<Summary> {
+    pub fn summary(&self, name: Option<String>, holder: Option<u32>, explicit: Option<&Path>) -> Result<Summary> {
         let gitdir = self.dir.join("git");
         let base = self.base()?;
         let head = git(&gitdir, &["rev-parse", "HEAD"])?;
@@ -395,7 +408,7 @@ impl Workspace {
         changed.sort();
         let repo = self.repo()?;
         let layers = self.last_layers()?;
-        let fresh = layer_freshness(&repo, &base, &layers)?;
+        let fresh = layer_freshness(&repo, &base, &layers, explicit)?;
         let layers = layers.into_iter().zip(fresh).map(|(layer, fresh)| LayerState { layer, fresh }).collect();
         Ok(Summary {
             name,
@@ -414,6 +427,7 @@ impl Workspace {
 
 /// The filesystem behind a workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Backend {
     /// overlayfs: native speed; cannot rename a directory from the base.
     Overlay,

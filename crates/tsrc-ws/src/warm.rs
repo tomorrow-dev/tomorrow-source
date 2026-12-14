@@ -4,12 +4,13 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Context;
 use nix::sched::{CloneFlags, unshare};
 use nix::unistd::{getgid, getuid};
 
 use crate::DEFAULT_WORK;
-use crate::git::{git, resolve, show, unique};
+use crate::error::{Result, ensure};
+use crate::git::{git, resolve_commit, show, unique};
 use crate::layer::Layer;
 use crate::process::{ROOT, map_ids};
 use crate::workspace::Workspace;
@@ -19,8 +20,9 @@ use crate::workspace::Workspace;
 ///
 /// # Errors
 /// If the chosen configuration does not parse.
-pub fn build_layers(repo: &Path, rev: &str) -> Result<tsrc_config::Build> {
-    if let Some(config) = tsrc_config::resolve(show(repo, &format!("{rev}:tsrc.toml")).as_deref(), repo)? {
+pub fn build_layers(repo: &Path, rev: &str, explicit: Option<&Path>) -> Result<tsrc_config::Build> {
+    let in_repo = show(repo, &format!("{rev}:tsrc.toml"));
+    if let Some(config) = tsrc_config::resolve(explicit, in_repo.as_deref(), repo)? {
         return Ok(config.build);
     }
     Ok(tsrc_config::Build::detect(|f| {
@@ -39,11 +41,11 @@ pub fn build_layers(repo: &Path, rev: &str) -> Result<tsrc_config::Build> {
 ///
 /// # Errors
 /// If Git fails or `tsrc.toml` does not parse.
-pub fn layer_freshness(repo: &Path, sha: &str, layers: &[Layer]) -> Result<Vec<Option<bool>>> {
+pub fn layer_freshness(repo: &Path, sha: &str, layers: &[Layer], explicit: Option<&Path>) -> Result<Vec<Option<bool>>> {
     if layers.is_empty() {
         return Ok(Vec::new());
     }
-    let declared = build_layers(repo, sha)?;
+    let declared = build_layers(repo, sha, explicit)?;
     layers
         .iter()
         .map(|l| {
@@ -72,8 +74,9 @@ pub(crate) fn warm_dir(repo: &Path, sha: &str, layer: &tsrc_config::BuildLayer, 
 /// [`Layer`]. Warm builds live in `cache`, keyed by the layer and the content of its key files at `rev`: while they do
 /// not change, every base shares one warm build and each agent rebuilds only what differs, in its own layer.
 ///
-/// The build runs in a throwaway workspace, through `tsrc` (`tsrc ws run`), so it sees the same path as the agents
-/// and its outputs are valid for them.
+/// The build runs in a throwaway workspace at the same path as the agents' ([`DEFAULT_WORK`]), so its outputs are
+/// valid for them. It runs through [`Workspace::command`]: the calling binary must call [`crate::run_helper`] first in
+/// `main`.
 ///
 /// # Errors
 /// If Git fails, or the warm command fails or does not produce the layer's directory.
@@ -83,10 +86,10 @@ pub fn warm(
     snapshot: &Path,
     layer: &tsrc_config::BuildLayer,
     cache: &Path,
-    tsrc: &Path,
+    explicit: Option<&Path>,
 ) -> Result<PathBuf> {
     let repo = fs::canonicalize(repo)?;
-    let sha = resolve(&repo, rev)?;
+    let sha = resolve_commit(&repo, rev)?;
     fs::create_dir_all(cache)?;
     let cache = fs::canonicalize(cache)?;
     let out = warm_dir(&repo, &sha, layer, &cache)?;
@@ -98,11 +101,13 @@ pub fn warm(
     }
     // Unique per thread too: `.seed-<pid>-<key>-<n>`, the pid for `gc`.
     let seed = cache.join(format!(".seed-{}-{key}-{}", std::process::id(), unique()));
-    Workspace::create(&repo, &sha, snapshot, &seed, Path::new(DEFAULT_WORK))?;
+    let ws = Workspace::create(&repo, &sha, snapshot, &seed, Path::new(DEFAULT_WORK))?;
     // `[env]` of a warm build: `${ws}` is `warm` and `${ws_index}` is 0, never a workspace's.
     fs::write(seed.join("name"), "warm\n")?;
     fs::write(seed.join("index"), "0\n")?;
-    let built = Command::new(tsrc).args(["ws", "run"]).arg(&seed).args(["sh", "-c", &layer.warm]).status();
+    let env = ws.env(None, explicit)?;
+    // A warm build is always on overlayfs: no FUSE server is started.
+    let built = ws.command(&[], &["sh", "-c", &layer.warm], Path::new("tsrc-fs"), &env).status();
     let result = match built {
         Ok(s) if s.success() => {
             let produced = seed.join("u").join(&layer.dir);
@@ -120,8 +125,8 @@ pub fn warm(
         Ok(s) => Err(anyhow::anyhow!("`{}` failed: {s}", layer.warm)),
         Err(e) => Err(e.into()),
     };
-    let _ = Command::new(tsrc).args(["ws", "destroy"]).arg(&seed).status();
-    result
+    let _ = ws.destroy_command().status();
+    Ok(result?)
 }
 
 /// Clean a warm-build cache after crashes and over time: remove the throwaway workspaces of warm builds whose
@@ -132,7 +137,7 @@ pub fn warm(
 ///
 /// # Errors
 /// If the cache cannot be read or an entry cannot be removed.
-pub fn gc(cache: &Path, keep: usize, in_use: &[PathBuf]) -> Result<Vec<PathBuf>> {
+pub fn gc_warm_cache(cache: &Path, keep: usize, in_use: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let (uid, gid) = (getuid(), getgid());
     unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
     map_ids((uid, gid), ROOT)?;

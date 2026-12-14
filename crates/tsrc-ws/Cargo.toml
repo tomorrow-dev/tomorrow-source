@@ -13,7 +13,9 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+thiserror.workspace = true
 nix.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 tsrc-config.workspace = true
 xattr.workspace = true

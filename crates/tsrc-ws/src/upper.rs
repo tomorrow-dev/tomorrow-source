@@ -3,7 +3,7 @@ use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use crate::error::Result;
 
 /// Paths the agent wrote, deleted or replaced, relative to the workspace root: every non-directory entry of the
 /// upper layer, whiteouts (overlayfs devices or tsrc-fs `.wh.` markers) as the path they hide, and opaque directories

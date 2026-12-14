@@ -13,6 +13,8 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"

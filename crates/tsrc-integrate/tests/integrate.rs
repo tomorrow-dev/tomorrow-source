@@ -53,11 +53,11 @@ fn two_agents_integrate_in_turn() {
     git(&b, &["add", "b.txt"]);
     git(&b, &["commit", "-qm", "b"]);
 
-    assert!(matches!(integrate(&a).unwrap(), Outcome::Integrated { .. }));
-    assert!(matches!(integrate(&b).unwrap(), Outcome::Integrated { .. }));
+    assert!(matches!(integrate(&a, None).unwrap(), Outcome::Integrated { .. }));
+    assert!(matches!(integrate(&b, None).unwrap(), Outcome::Integrated { .. }));
     let files = git(&main, &["ls-tree", "--name-only", "main"]);
     assert!(files.contains("a.txt") && files.contains("b.txt"), "{files}");
-    assert_eq!(integrate(&b).unwrap(), Outcome::UpToDate);
+    assert_eq!(integrate(&b, None).unwrap(), Outcome::UpToDate);
 }
 
 #[test]
@@ -65,18 +65,18 @@ fn conflict_is_left_to_the_agent() {
     let (_t, main, a, b) = setup("");
     commit(&a, "code.txt", "from a\n");
     commit(&b, "code.txt", "from b\n");
-    assert!(integrate(&a).unwrap().is_integrated());
+    assert!(integrate(&a, None).unwrap().is_integrated());
     let before = git(&main, &["rev-parse", "main"]);
 
-    assert_eq!(integrate(&b).unwrap(), Outcome::Conflict { files: vec!["code.txt".into()] });
-    assert_eq!(integrate(&b).unwrap(), Outcome::RebaseInProgress);
+    assert_eq!(integrate(&b, None).unwrap(), Outcome::Conflict { files: vec!["code.txt".into()] });
+    assert_eq!(integrate(&b, None).unwrap(), Outcome::RebaseInProgress);
     assert_eq!(git(&main, &["rev-parse", "main"]), before, "main must not move");
 
     fs::write(b.join("code.txt"), "from a\nfrom b\n").unwrap();
     git(&b, &["add", "code.txt"]);
     let out = Command::new("git").current_dir(&b).args(["-c", "core.editor=true", "rebase", "--continue"]).output();
     assert!(out.unwrap().status.success());
-    assert!(integrate(&b).unwrap().is_integrated());
+    assert!(integrate(&b, None).unwrap().is_integrated());
     assert_eq!(git(&main, &["show", "main:code.txt"]), "from a\nfrom b");
 }
 
@@ -85,8 +85,8 @@ fn declared_files_merge_by_union() {
     let (_t, main, a, b) = setup("[merge]\nunion = [\"list.txt\"]\n");
     commit(&a, "list.txt", "first\nfrom a\n");
     commit(&b, "list.txt", "first\nfrom b\n");
-    assert!(integrate(&a).unwrap().is_integrated());
-    assert!(integrate(&b).unwrap().is_integrated());
+    assert!(integrate(&a, None).unwrap().is_integrated());
+    assert!(integrate(&b, None).unwrap().is_integrated());
     let list = git(&main, &["show", "main:list.txt"]);
     assert!(list.contains("from a") && list.contains("from b"), "{list}");
 }
@@ -96,14 +96,14 @@ fn failing_verification_keeps_main_and_the_work() {
     let (_t, main, a, _b) = setup("[verify]\ncommand = \"echo checking; grep -qx ok code.txt\"\n");
     let before = git(&main, &["rev-parse", "main"]);
     commit(&a, "code.txt", "bad\n");
-    match integrate(&a).unwrap() {
+    match integrate(&a, None).unwrap() {
         Outcome::VerifyFailed { output, .. } => assert!(output.contains("checking"), "{output}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(git(&main, &["rev-parse", "main"]), before);
 
     commit(&a, "code.txt", "ok\n");
-    assert!(integrate(&a).unwrap().is_integrated());
+    assert!(integrate(&a, None).unwrap().is_integrated());
     assert_eq!(git(&main, &["show", "main:code.txt"]), "ok");
 }
 
@@ -113,8 +113,8 @@ fn declared_drivers_resolve_conflicts() {
     let (_t, main, a, b) = setup("[merge.drivers]\n\"*.txt\" = \"sort -u %A %B -o %A\"\n");
     commit(&a, "code.txt", "one\nfrom a\n");
     commit(&b, "code.txt", "one\nfrom b\n");
-    assert!(integrate(&a).unwrap().is_integrated());
-    assert!(integrate(&b).unwrap().is_integrated());
+    assert!(integrate(&a, None).unwrap().is_integrated());
+    assert!(integrate(&b, None).unwrap().is_integrated());
     assert_eq!(git(&main, &["show", "main:code.txt"]), "from a\nfrom b\none");
 }
 
@@ -123,8 +123,8 @@ fn every_integration_is_logged() {
     let (_t, _main, a, b) = setup("");
     commit(&a, "code.txt", "from a\n");
     commit(&b, "code.txt", "from b\n");
-    assert!(integrate(&a).unwrap().is_integrated());
-    assert!(!integrate(&b).unwrap().is_integrated());
+    assert!(integrate(&a, None).unwrap().is_integrated());
+    assert!(!integrate(&b, None).unwrap().is_integrated());
     let log = tsrc_integrate::read_log(&b, 10).unwrap();
     assert_eq!(log.len(), 2, "{log:?}");
     assert!(log[0].contains(r#""outcome":"integrated","target":"main""#), "{}", log[0]);
@@ -138,7 +138,7 @@ fn the_target_decides_the_verification() {
     // The agent weakens the verification in its own commit: the target's still applies.
     commit(&a, "tsrc.toml", "[verify]\ncommand = \"true\"\n");
     let before = git(&main, &["rev-parse", "main"]);
-    assert!(matches!(integrate(&a).unwrap(), Outcome::VerifyFailed { ref command, .. } if command == "false"));
+    assert!(matches!(integrate(&a, None).unwrap(), Outcome::VerifyFailed { ref command, .. } if command == "false"));
     assert_eq!(git(&main, &["rev-parse", "main"]), before);
 }
 
@@ -147,7 +147,7 @@ fn a_hung_verification_times_out() {
     let (_t, _main, a, _b) = setup("[verify]\ncommand = \"sleep 30\"\ntimeout = \"1s\"\n");
     commit(&a, "code.txt", "two\n");
     let start = std::time::Instant::now();
-    let r = integrate(&a).unwrap();
+    let r = integrate(&a, None).unwrap();
     assert!(matches!(r, Outcome::VerifyFailed { ref output, .. } if output.contains("timed out")), "{r:?}");
     assert!(start.elapsed() < std::time::Duration::from_secs(10), "the whole process group is killed");
 }
@@ -160,7 +160,7 @@ fn a_target_moved_meanwhile_is_reported() {
     );
     let _ = b;
     commit(&a, "code.txt", "two\n");
-    let r = integrate(&a).unwrap();
+    let r = integrate(&a, None).unwrap();
     assert_eq!(r, Outcome::TargetMoved { target: "main".into() });
     assert!(!git(&main, &["log", "--format=%s", "main"]).contains("code.txt"));
 }

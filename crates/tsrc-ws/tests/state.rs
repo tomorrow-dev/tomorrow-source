@@ -34,9 +34,9 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf, State) {
 }
 
 fn create(state: &State, name: &str) -> Workspace {
-    let sha = tsrc_ws::resolve(&state.repo, "HEAD").unwrap();
+    let sha = tsrc_ws::resolve_commit(state.repo(), "HEAD").unwrap();
     Workspace::create(
-        &state.repo,
+        state.repo(),
         &sha,
         &state.snapshot_dir(&sha),
         &state.workspace_dir(name).unwrap(),
@@ -48,7 +48,7 @@ fn create(state: &State, name: &str) -> Workspace {
 #[test]
 fn the_state_root_is_in_the_common_git_dir() {
     let (_t, src, state) = setup();
-    assert_eq!(state.root, fs::canonicalize(src.join(".git")).unwrap().join("tsrc"));
+    assert_eq!(state.root(), fs::canonicalize(src.join(".git")).unwrap().join("tsrc"));
     assert_eq!(State::of(&src.join(".git")).unwrap(), state);
     let ws = create(&state, "agent-1");
     assert_eq!(State::of_workspace(&ws).unwrap(), state);
@@ -86,8 +86,8 @@ fn a_summary_needs_no_mount() {
     let (_t, _src, state) = setup();
     let ws = create(&state, "agent-1");
     // The agent's writes, as overlayfs stores them in the upper layer.
-    fs::write(ws.dir.join("u/new.txt"), "n\n").unwrap();
-    let s = ws.summary(Some("agent-1".into()), None).unwrap();
+    fs::write(ws.dir().join("u/new.txt"), "n\n").unwrap();
+    let s = ws.summary(Some("agent-1".into()), None, None).unwrap();
     assert_eq!(s.ahead, 0);
     assert_eq!(s.head, s.base);
     assert_eq!(s.changed, [Path::new("new.txt")]);
@@ -113,19 +113,19 @@ fn gc_keeps_what_workspaces_use() {
     let fresh = state.snapshot_dir("1111111111111111111111111111111111111111");
     fs::create_dir_all(&fresh).unwrap();
     // Leftovers of a dead process, and the file of a dead holder.
-    let leftover = state.root.join("snapshots/2222.tmp-999999999");
+    let leftover = state.root().join("snapshots/2222.tmp-999999999");
     fs::create_dir_all(&leftover).unwrap();
-    fs::create_dir_all(state.root.join("holders")).unwrap();
-    fs::write(state.root.join("holders/agent-1"), "1\n").unwrap();
+    fs::create_dir_all(state.root().join("holders")).unwrap();
+    fs::write(state.root().join("holders/agent-1"), "1\n").unwrap();
     // A workspace made by path, over a snapshot of the state root.
     fs::write(src.join("b.txt"), "b\n").unwrap();
     git(&src, &["add", "-A"]);
     git(&src, &["commit", "-qm", "b"]);
-    let sha = tsrc_ws::resolve(&state.repo, "HEAD").unwrap();
+    let sha = tsrc_ws::resolve_commit(state.repo(), "HEAD").unwrap();
     let by_path =
-        Workspace::create(&state.repo, &sha, &state.snapshot_dir(&sha), &t.path().join("p"), Path::new("/tmp/x"))
+        Workspace::create(state.repo(), &sha, &state.snapshot_dir(&sha), &t.path().join("p"), Path::new("/tmp/x"))
             .unwrap();
-    state.register_path(&by_path.dir).unwrap();
+    state.register_path(by_path.dir()).unwrap();
     std::fs::File::open(by_path.lower().unwrap())
         .unwrap()
         .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
@@ -137,12 +137,12 @@ fn gc_keeps_what_workspaces_use() {
 
     let mut removed = state.gc().unwrap();
     removed.sort();
-    assert_eq!(removed, [state.root.join("holders/agent-1"), old, leftover]);
+    assert_eq!(removed, [state.root().join("holders/agent-1"), old, leftover]);
     assert!(ws.lower().unwrap().is_dir() && by_path.lower().unwrap().is_dir() && fresh.is_dir());
 
     // Once the path workspace is gone, its snapshot goes too.
     let by_path_snapshot = by_path.lower().unwrap();
-    fs::remove_dir_all(&by_path.dir).unwrap();
+    fs::remove_dir_all(by_path.dir()).unwrap();
     assert_eq!(state.gc().unwrap(), [by_path_snapshot]);
 }
 
@@ -173,10 +173,10 @@ fn a_workspace_in_use_is_not_changed_underneath() {
     let ws = create(&state, "agent-1");
     // What `run` and `hold` take while the workspace is mounted.
     let lock =
-        nix::fcntl::Flock::lock(fs::File::create(ws.dir.join("lock")).unwrap(), nix::fcntl::FlockArg::LockShared)
+        nix::fcntl::Flock::lock(fs::File::create(ws.dir().join("lock")).unwrap(), nix::fcntl::FlockArg::LockShared)
             .unwrap();
     assert!(ws.in_use());
-    let err = ws.refresh(&state.repo, "HEAD", &state.snapshot_dir("x")).unwrap_err();
+    let err = ws.refresh(state.repo(), "HEAD", &state.snapshot_dir("x")).unwrap_err();
     assert!(err.to_string().contains("in use"), "{err}");
     let err = ws.clone().destroy().unwrap_err();
     assert!(err.to_string().contains("in use"), "{err}");
@@ -188,8 +188,8 @@ fn a_workspace_in_use_is_not_changed_underneath() {
 fn an_interrupted_switch_blocks_mounting() {
     let (_t, _src, state) = setup();
     let ws = create(&state, "agent-1");
-    fs::write(ws.dir.join("backend"), "switching\n").unwrap();
-    let err = ws.run(&[], &["true"], Path::new("tsrc-fs")).unwrap_err();
+    fs::write(ws.dir().join("backend"), "switching\n").unwrap();
+    let err = ws.run(&[], &["true"], Path::new("tsrc-fs"), &[]).unwrap_err();
     assert!(err.to_string().contains("interrupted"), "{err}");
 }
 

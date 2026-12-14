@@ -32,8 +32,8 @@ for p in "${PROJECTS[@]}"; do
 
   "$TSRC" ws create "$d/cold" HEAD --repo "$repo" --snapshot "$d/snap" >/dev/null
   read -r cold_s cold_rc < <(secs "$TSRC" ws run "$d/cold" sh -c "$cycle")
-  read -r warm_s warm_rc < <(secs "$TSRC" ws warm "$repo" HEAD "$d/snap" "$d/cache")
-  layers=$("$TSRC" ws warm "$repo" HEAD "$d/snap" "$d/cache")
+  read -r warm_s warm_rc < <(secs "$TSRC" ws warm HEAD --repo "$repo" --snapshot "$d/snap" --cache "$d/cache")
+  layers=$("$TSRC" ws warm HEAD --repo "$repo" --snapshot "$d/snap" --cache "$d/cache")
   "$TSRC" ws create "$d/agent" HEAD --repo "$repo" --snapshot "$d/snap" >/dev/null
   read -r agent_s agent_rc < <(secs "$TSRC" ws run "$d/agent" --layer "$layers" sh -c "$cycle")
   # The prepare step alone over the warm layer: what an agent pays before its first change.

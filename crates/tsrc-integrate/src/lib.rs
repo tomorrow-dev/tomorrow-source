@@ -10,7 +10,35 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+/// An error that stops an integration before it has an [`Outcome`]: the agent's situations (conflicts, failing
+/// verification, a moved target) are outcomes, not errors.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A Git command failed unexpectedly.
+    #[error("git {args}: {stderr}")]
+    Git { args: String, stderr: String },
+    /// The configuration is invalid.
+    #[error(transparent)]
+    Config(#[from] tsrc_config::Error),
+    /// A file, a lock or a process failed.
+    #[error("{context}: {source}")]
+    Io { context: String, source: std::io::Error },
+}
+
+/// A result of `tsrc-integrate`.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Adds what was being done to an I/O error.
+trait IoContext<T> {
+    fn io(self, context: &str) -> Result<T>;
+}
+
+impl<T, E: Into<std::io::Error>> IoContext<T> for std::result::Result<T, E> {
+    fn io(self, context: &str) -> Result<T> {
+        self.map_err(|e| Error::Io { context: context.to_owned(), source: e.into() })
+    }
+}
 use nix::fcntl::{Flock, FlockArg};
 use tsrc_config::Config;
 
@@ -68,35 +96,38 @@ impl fmt::Display for Outcome {
 /// Integrate the work checked out in `dir`.
 ///
 /// # Errors
-/// If Git fails in an unexpected way, or `tsrc.toml` is invalid.
-pub fn integrate(dir: &Path) -> Result<Outcome> {
+/// If Git fails in an unexpected way, or the configuration is invalid. `explicit` is a configuration file that
+/// replaces the repository's (`tsrc --config`).
+pub fn integrate(dir: &Path, explicit: Option<&Path>) -> Result<Outcome> {
     let root = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?);
     let common = absolute(&root, &git(&root, &["rev-parse", "--git-common-dir"])?);
     let in_repo = match fs::read_to_string(root.join("tsrc.toml")) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e).context("read tsrc.toml"),
+        Err(e) => return Err(e).io("read tsrc.toml"),
     };
     // The agent's checkout only names the target branch; what integrating into it requires (verification, merges) is
     // read from the target itself, so an agent cannot weaken the checks its own work must pass.
-    let own = tsrc_config::resolve(in_repo.as_deref(), &common)?.unwrap_or_default();
+    let own = tsrc_config::resolve(explicit, in_repo.as_deref(), &common)?.unwrap_or_default();
     let target_ref = format!("refs/heads/{}", own.integrate.target);
     let at_target = Command::new("git")
         .current_dir(&root)
         .args(["show", &format!("{target_ref}:tsrc.toml")])
         .stderr(std::process::Stdio::null())
-        .output()?;
+        .output()
+        .io("git show tsrc.toml")?;
     let at_target = at_target.status.success().then(|| String::from_utf8_lossy(&at_target.stdout).into_owned());
-    let mut config = tsrc_config::resolve(at_target.as_deref(), &common)?.unwrap_or_default();
+    let mut config = tsrc_config::resolve(explicit, at_target.as_deref(), &common)?.unwrap_or_default();
     config.integrate.target = own.integrate.target;
 
-    let lock_file = File::create(common.join("tsrc-integrate.lock"))?;
-    let _lock = Flock::lock(lock_file, FlockArg::LockExclusive).map_err(|(_, e)| e).context("take the lock")?;
+    let lock_file = File::create(common.join("tsrc-integrate.lock")).io("create the integration lock")?;
+    let _lock = Flock::lock(lock_file, FlockArg::LockExclusive).map_err(|(_, e)| e).io("take the integration lock")?;
     let outcome = integrate_locked(&root, &common, &config)?;
     // Still under the lock: entries are whole lines, in the order integrations happened.
     let head = git(&root, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let mut log = fs::OpenOptions::new().create(true).append(true).open(common.join(LOG))?;
-    std::io::Write::write_all(&mut log, log_line(&root, &head, &outcome).as_bytes())?;
+    let mut log =
+        fs::OpenOptions::new().create(true).append(true).open(common.join(LOG)).io("open the operation log")?;
+    std::io::Write::write_all(&mut log, log_line(&root, &head, &outcome).as_bytes()).io("write the operation log")?;
     Ok(outcome)
 }
 
@@ -118,37 +149,21 @@ pub fn read_log(dir: &Path, n: usize) -> Result<Vec<String>> {
 
 fn log_line(root: &Path, head: &str, outcome: &Outcome) -> String {
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut line = serde_json::json!({"time": time, "checkout": root.to_string_lossy(), "head": head});
     let detail = match outcome {
         Outcome::Integrated { target, commit } => {
-            format!(r#""outcome":"integrated","target":{},"commit":{}"#, json(target), json(commit))
+            serde_json::json!({"outcome": "integrated", "target": target, "commit": commit})
         }
-        Outcome::UpToDate => r#""outcome":"up_to_date""#.into(),
-        Outcome::RebaseInProgress => r#""outcome":"rebase_in_progress""#.into(),
-        Outcome::Conflict { files } => {
-            let files: Vec<String> = files.iter().map(|f| json(f)).collect();
-            format!(r#""outcome":"conflict","files":[{}]"#, files.join(","))
-        }
-        Outcome::VerifyFailed { command, .. } => format!(r#""outcome":"verify_failed","command":{}"#, json(command)),
-        Outcome::TargetMoved { target } => format!(r#""outcome":"target_moved","target":{}"#, json(target)),
+        Outcome::UpToDate => serde_json::json!({"outcome": "up_to_date"}),
+        Outcome::RebaseInProgress => serde_json::json!({"outcome": "rebase_in_progress"}),
+        Outcome::Conflict { files } => serde_json::json!({"outcome": "conflict", "files": files}),
+        Outcome::VerifyFailed { command, .. } => serde_json::json!({"outcome": "verify_failed", "command": command}),
+        Outcome::TargetMoved { target } => serde_json::json!({"outcome": "target_moved", "target": target}),
     };
-    format!("{{\"time\":{time},\"checkout\":{},\"head\":{},{detail}}}\n", json(&root.display().to_string()), json(head))
-}
-
-/// A JSON string literal.
-fn json(text: &str) -> String {
-    let mut out = String::from('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if u32::from(c) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
+    if let (Some(line), serde_json::Value::Object(detail)) = (line.as_object_mut(), detail) {
+        line.extend(detail);
     }
-    out.push('"');
-    out
+    format!("{line}\n")
 }
 
 fn integrate_locked(root: &Path, common: &Path, config: &Config) -> Result<Outcome> {
@@ -169,18 +184,21 @@ fn integrate_locked(root: &Path, common: &Path, config: &Config) -> Result<Outco
     if !merge.union.is_empty() || !merge.drivers.is_empty() {
         let mut text = merge.union.iter().map(|p| p.to_owned() + " merge=union\n").collect::<String>();
         for (i, (pattern, command)) in merge.drivers.iter().enumerate() {
-            writeln!(text, "{pattern} merge=tsrc{i}")?;
+            let _ = writeln!(text, "{pattern} merge=tsrc{i}");
             rebase.arg("-c").arg(format!("merge.tsrc{i}.driver={command}"));
         }
         let attributes = common.join("tsrc-attributes");
-        fs::write(&attributes, text)?;
+        fs::write(&attributes, text).io("write the merge attributes")?;
         rebase.arg("-c").arg(format!("core.attributesFile={}", attributes.display()));
     }
-    let out = rebase.args(["rebase", "--quiet", &before]).output()?;
+    let out = rebase.args(["rebase", "--quiet", &before]).output().io("run git rebase")?;
     if !out.status.success() {
         let files = git(&root, &["diff", "--name-only", "--diff-filter=U"])?;
         if files.is_empty() {
-            bail!("git rebase failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            return Err(Error::Git {
+                args: "rebase".into(),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            });
         }
         return Ok(Outcome::Conflict { files: files.lines().map(str::to_owned).collect() });
     }
@@ -198,7 +216,8 @@ fn integrate_locked(root: &Path, common: &Path, config: &Config) -> Result<Outco
     let moved = Command::new("git")
         .current_dir(&root)
         .args(["update-ref", "-m", "tsrc integrate", &target_ref, &head, &before])
-        .output()?;
+        .output()
+        .io("run git update-ref")?;
     if !moved.status.success() {
         return Ok(Outcome::TargetMoved { target: target.to_owned() });
     }
@@ -209,32 +228,35 @@ fn integrate_locked(root: &Path, common: &Path, config: &Config) -> Result<Outco
 /// `timeout`. `None` when it passed, else its output.
 fn verify(root: &Path, command: &str, timeout: std::time::Duration) -> Result<Option<String>> {
     use std::os::unix::process::CommandExt as _;
-    let mut log = tempfile::tempfile()?;
+    let io = |e: std::io::Error| Error::Io { context: format!("run `{command}`"), source: e };
+    let mut log = tempfile::tempfile().map_err(io)?;
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(command)
         .current_dir(root)
         .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log.try_clone()?)
+        .stdout(log.try_clone().map_err(io)?)
+        .stderr(log.try_clone().map_err(io)?)
         .process_group(0)
-        .spawn()?;
+        .spawn()
+        .map_err(io)?;
     let start = std::time::Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = child.try_wait().map_err(io)? {
             break Some(status);
         }
         if start.elapsed() >= timeout {
-            let group = nix::unistd::Pid::from_raw(i32::try_from(child.id())?);
-            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
-            child.wait()?;
+            if let Ok(pid) = i32::try_from(child.id()) {
+                let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
+            }
+            child.wait().map_err(io)?;
             break None;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     };
     let mut output = String::new();
-    std::io::Seek::rewind(&mut log)?;
-    std::io::Read::read_to_string(&mut log, &mut output)?;
+    std::io::Seek::rewind(&mut log).map_err(io)?;
+    std::io::Read::read_to_string(&mut log, &mut output).map_err(io)?;
     Ok(match status {
         Some(s) if s.success() => None,
         Some(_) => Some(output),
@@ -243,11 +265,14 @@ fn verify(root: &Path, command: &str, timeout: std::time::Duration) -> Result<Op
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git").current_dir(dir).args(args).output()?;
+    let out = Command::new("git").current_dir(dir).args(args).output().io("run git")?;
     if !out.status.success() {
-        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        return Err(Error::Git {
+            args: args.join(" "),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        });
     }
-    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 fn absolute(root: &Path, path: &str) -> PathBuf {

@@ -21,8 +21,11 @@ writes there:
 ```text
 <git-common-dir>/tsrc/
   workspaces/<name>/     one workspace (the directory `tsrc ws create` makes today)
-  snapshots/<sha>/       read-only snapshots, shared by the workspaces on that commit
+  snapshots/<sha>/       snapshots, shared by the workspaces on that commit and never written once made
   holders/<name>         pid of the live holder of <name>, which keeps the file locked
+  warm/                  warm builds (`tsrc ws warm`)
+  paths                  workspaces created by path over a snapshot of this root
+  state.lock             taken by creations, index allocation and `gc`
 ```
 
 A workspace name is `[a-z0-9][a-z0-9._-]*`. Commands accept either a name, resolved under the state root of the
@@ -45,4 +48,5 @@ Rejected:
 - The state root lives inside the Git directory: deleting a clone deletes its workspaces, and a bare mirror shared by
   several users shares its workspaces too.
 - Explicit paths stay supported for existing hosts (Tomorrow Code, the benches); a workspace created by path has no
-  name and is invisible to `list` and `gc`.
+  name and is not in `list`, but it is recorded in `paths` when it sits on a snapshot of this root, so `gc` keeps
+  that snapshot.

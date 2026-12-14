@@ -4,9 +4,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Context;
 
-use crate::git::{extract_snapshot, git, git_bytes, resolve};
+use crate::error::{Result, ensure};
+use crate::git::{extract_snapshot, git, git_bytes, resolve_commit};
 use crate::upper::touched_paths;
 use crate::workspace::Workspace;
 
@@ -24,7 +25,7 @@ impl Workspace {
         let repo = fs::canonicalize(repo)?;
         let gitdir = self.dir.join("git");
         let old = self.base()?;
-        let new = resolve(&repo, rev)?;
+        let new = resolve_commit(&repo, rev)?;
         if new == old {
             return Ok(Refresh::UpToDate);
         }
@@ -97,6 +98,7 @@ impl Workspace {
 
 /// The result of [`Workspace::refresh`].
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Refresh {
     /// The workspace now sits on `to`.
     Moved { from: String, to: String },
