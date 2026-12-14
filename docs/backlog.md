@@ -29,20 +29,17 @@ they run through a subscription via the agent's CLI, never through an API key.
    mounted. Replaces the hosts' `new-ws.sh`.
 10. **Stale layer warning**: **done** (lot A). `run` and `hold` warn on stderr when a layer was warmed for other key
     files (`Cargo.lock`) than the workspace's base; `list` shows it. At `create` no layer is known yet.
-11. **Caps on `hold` and `exec`** (lot B): `--cpu`/`--memory` exist only on `run`, while hosts that drive
-    agents through `hold`/`exec` (Tomorrow Code's file tools) get no cap at all. Seen: 3 building agents, load 14 on
-    16 cores, 10 GB of swap. One budget per workspace: `hold --cpu --memory` starts the holder in a systemd scope and
-    every `exec` joins that cgroup, so parallel commands of one agent share it. Criterion: with `--memory 2G`, two
-    concurrent `exec` that each allocate 1.5 GB cannot both live.
-12. **Per-workspace environment** (lot B): `[env]` in `tsrc.toml` with the templates `${ws}` (workspace name)
-    and `${ws_index}` (a small integer, unique among live workspaces: Redis index, port), applied by `run`, `exec`
-    and `warm`. Seen: a shared test database carrying another branch's migration failed 337 tests; a shared Jest
-    cache gave a green that proved nothing. Criterion: two workspaces see distinct values with no per-brief
-    instruction.
-13. **Admission for heavy commands** (lot B): a command is heavy when run with `exec --heavy` or when it
-    starts with a pattern of `[admission] heavy` in `tsrc.toml`. It waits for a machine-wide slot (`flock` files,
-    released when the holder dies; `nproc/4` by default) and for `MemAvailable` above a threshold (4 GB by default).
-    Today every agent brief repeats `until MemAvailable > 4 GB; do sleep 20; done`. Criterion: no such loop left in
+11. **Budget on `hold` and `exec`**: **done** (lot B, 2026-12-14). `hold --cpu --memory` puts the holder in a
+    systemd user slice with the limits, and every `exec` runs in a scope of that slice: one budget per workspace,
+    shared by an agent's parallel commands. Checked: under `--memory 300M`, a 100 MB allocation runs and a 500 MB one
+    is killed by the OOM killer, the holder stays. Seen first: 3 building agents, load 14 on 16 cores, 10 GB of swap.
+12. **Per-workspace environment**: **done** (lot B). `[env]` in `tsrc.toml`, applied by `run`, `exec` and `warm`;
+    `${ws}` is the name, `${ws_index}` the smallest integer free among the repository's named workspaces (from 1;
+    warm builds get `warm` and 0); any other `${...}` is an error. Seen first: a shared test database failed 337
+    tests, a shared Jest cache gave a green that proved nothing.
+13. **Admission for heavy commands**: **done** (lot B). `exec --heavy`, or a command line containing a pattern of
+    `[admission] heavy` at a word boundary, waits for one of `slots` `flock` slots (default: a quarter of the cores)
+    and then for `min_available` memory (default 4G). Replaces the `until MemAvailable > 4 GB` loops of agent
     briefs.
 14. **Snapshot and holder garbage collection** (lot C): `tsrc ws gc` also removes the snapshots no workspace
     uses and the files of dead holders, under the state root. Seen: 15 `snap-*` left in one host directory, disk at

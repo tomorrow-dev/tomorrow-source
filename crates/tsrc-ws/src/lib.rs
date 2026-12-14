@@ -16,6 +16,8 @@
 //! <ws>/layers/<d>/  upper and workdir of each build layer
 //! <ws>/sha, lower   the base commit and the snapshot path
 //! <ws>/layer-bases  the build layers of the last mount, one `dir=base` per line
+//! <ws>/index        a small integer, unique among the named workspaces of the repository (`${ws_index}`)
+//! <ws>/name         the `${ws}` of a workspace that has no name of its own (`warm` for warm builds)
 //! ```
 //!
 //! Named workspaces live under the repository's state root ([`State`], ADR 0005).
@@ -33,6 +35,7 @@ use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, setns, unshare};
 use nix::unistd::{Gid, Uid, getgid, getuid};
 
+pub mod admission;
 mod state;
 pub use state::{State, check_name, is_name};
 
@@ -189,6 +192,20 @@ impl Workspace {
     /// # Errors
     /// If a namespace or a mount cannot be set up, or `cmd` cannot be executed.
     pub fn run<S: AsRef<OsStr>>(&self, layers: &[Layer], cmd: &[S], fuse_binary: &Path) -> Result<i32> {
+        self.run_env(layers, cmd, fuse_binary, &[])
+    }
+
+    /// [`Workspace::run`], with `env` added to the command's environment (the `[env]` of `tsrc.toml`).
+    ///
+    /// # Errors
+    /// As [`Workspace::run`].
+    pub fn run_env<S: AsRef<OsStr>>(
+        &self,
+        layers: &[Layer],
+        cmd: &[S],
+        fuse_binary: &Path,
+        env: &[(String, String)],
+    ) -> Result<i32> {
         let (program, args) = cmd.split_first().context("no command to run")?;
         let (uid, gid) = (getuid(), getgid());
         let fuse = self.mount(layers, fuse_binary)?;
@@ -196,11 +213,12 @@ impl Workspace {
             // Back to the real user, in a nested user namespace: files are created with the user's own ids.
             unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
             map_ids(ROOT, (uid, gid))?;
-            let err = with_stores(Command::new(program)).args(args).exec();
+            let err = with_stores(Command::new(program)).envs(env.iter().cloned()).args(args).exec();
             return Err(err).with_context(|| format!("exec {}", program.as_ref().display()));
         };
         // The FUSE server must outlive the command: run it as a child, in a nested namespace as the real user.
         let status = with_stores(Command::new("unshare"))
+            .envs(env.iter().cloned())
             .args(["-U", &format!("--map-user={uid}"), &format!("--map-group={gid}"), "--"])
             .arg(program)
             .args(args)
@@ -409,6 +427,45 @@ impl Workspace {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// The workspace's index (`${ws_index}`), if it has one: named workspaces get one at creation.
+    #[must_use]
+    pub fn index(&self) -> Option<u32> {
+        read_line(&self.dir.join("index")).ok()?.parse().ok()
+    }
+
+    /// The `[env]` variables of the workspace: `${ws}` is its name (`name`, else the one recorded at creation, else its
+    /// directory's), `${ws_index}` its index.
+    ///
+    /// # Errors
+    /// If `tsrc.toml` does not parse or a template cannot be expanded.
+    pub fn env(&self, name: Option<&str>) -> Result<Vec<(String, String)>> {
+        let config = self.config()?;
+        if config.env.is_empty() {
+            return Ok(Vec::new());
+        }
+        let recorded = read_line(&self.dir.join("name")).ok();
+        let base = self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = name.map(str::to_owned).or(recorded).unwrap_or(base);
+        config.env_for(&name, self.index())
+    }
+
+    /// The `tsrc.toml` of the workspace's current commit; defaults if there is none.
+    ///
+    /// # Errors
+    /// If the file exists but does not parse.
+    pub fn config(&self) -> Result<tsrc_config::Config> {
+        let out = Command::new("git")
+            .arg("--git-dir")
+            .arg(self.dir.join("git"))
+            .args(["show", "HEAD:tsrc.toml"])
+            .stderr(Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            return Ok(tsrc_config::Config::default());
+        }
+        tsrc_config::Config::parse(&String::from_utf8_lossy(&out.stdout)).context("tsrc.toml")
     }
 
     /// What a host needs to know about the workspace, without mounting it.
@@ -676,6 +733,19 @@ pub fn run_helper() -> Option<i32> {
 /// # Errors
 /// If the holder's namespaces cannot be entered or `cmd` cannot be executed.
 pub fn exec<S: AsRef<OsStr>>(holder: u32, work: &Path, cmd: &[S]) -> Result<std::convert::Infallible> {
+    exec_env(holder, work, cmd, &[])
+}
+
+/// [`exec`], with `env` added to the command's environment (the `[env]` of `tsrc.toml`).
+///
+/// # Errors
+/// As [`exec`].
+pub fn exec_env<S: AsRef<OsStr>>(
+    holder: u32,
+    work: &Path,
+    cmd: &[S],
+    env: &[(String, String)],
+) -> Result<std::convert::Infallible> {
     let (program, args) = cmd.split_first().context("no command to run")?;
     let (uid, gid) = (getuid(), getgid());
     let ns = |kind: &str| File::open(format!("/proc/{holder}/ns/{kind}")).with_context(|| format!("holder {holder}"));
@@ -685,8 +755,20 @@ pub fn exec<S: AsRef<OsStr>>(holder: u32, work: &Path, cmd: &[S]) -> Result<std:
     std::env::set_current_dir(work)?;
     unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
     map_ids(ROOT, (uid, gid))?;
-    let err = with_stores(Command::new(program)).args(args).exec();
+    let err = with_stores(Command::new(program)).envs(env.iter().cloned()).args(args).exec();
     Err(err).with_context(|| format!("exec {}", program.as_ref().display()))
+}
+
+/// The workspace that process `holder` holds at `work`, found from the host through its `.git` file.
+///
+/// # Errors
+/// If the process does not hold a workspace there.
+pub fn holder_workspace(holder: u32, work: &Path) -> Result<Workspace> {
+    let dotgit = Path::new(&format!("/proc/{holder}/root")).join(work.strip_prefix("/").unwrap_or(work)).join(".git");
+    let line = read_line(&dotgit).with_context(|| format!("process {holder} holds no workspace"))?;
+    let gitdir = line.strip_prefix("gitdir: ").context("workspace .git file")?;
+    let dir = Path::new(gitdir).parent().context("workspace git dir")?;
+    Ok(Workspace::open(dir, work))
 }
 
 /// Make sure a warm build of `layer` exists for `rev`, and return its directory, to be mounted under workspaces with
@@ -719,6 +801,9 @@ pub fn warm(
     }
     let seed = cache.join(format!(".seed-{}-{key}", std::process::id()));
     Workspace::create(&repo, &sha, snapshot, &seed, Path::new(DEFAULT_WORK))?;
+    // `[env]` of a warm build: `${ws}` is `warm` and `${ws_index}` is 0, never a workspace's.
+    fs::write(seed.join("name"), "warm\n")?;
+    fs::write(seed.join("index"), "0\n")?;
     let built = Command::new(tsrc).args(["ws", "run"]).arg(&seed).args(["sh", "-c", &layer.warm]).status();
     let result = match built {
         Ok(s) if s.success() => {

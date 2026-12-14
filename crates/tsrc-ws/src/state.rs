@@ -171,6 +171,28 @@ impl State {
         Ok(None)
     }
 
+    /// Give workspace `name` the smallest index no other workspace of this state root has, starting at 1 (0 is for
+    /// warm builds), and record it in the workspace: `${ws_index}` in `[env]`.
+    ///
+    /// # Errors
+    /// If the workspace does not exist or the index cannot be written.
+    pub fn allocate_index(&self, name: &str) -> Result<u32> {
+        fs::create_dir_all(&self.root)?;
+        let lock = File::create(self.root.join("index.lock"))?;
+        let _lock = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e).context("lock the indexes")?;
+        let mut used = Vec::new();
+        for other in self.names()? {
+            if other != name
+                && let Some(i) = Workspace::open(self.workspace_dir(&other)?, crate::DEFAULT_WORK).index()
+            {
+                used.push(i);
+            }
+        }
+        let index = (1..=u32::MAX).find(|i| !used.contains(i)).context("no free index")?;
+        fs::write(self.workspace_dir(name)?.join("index"), format!("{index}\n"))?;
+        Ok(index)
+    }
+
     fn holder_file(&self, name: &str) -> PathBuf {
         self.root.join("holders").join(name)
     }
@@ -237,5 +259,19 @@ mod tests {
         assert_eq!(s.holder("w"), None, "the lock goes with its holder");
         s.forget_holder("w").unwrap();
         s.forget_holder("w").unwrap();
+    }
+
+    #[test]
+    fn indexes_are_the_smallest_free_ones() {
+        let t = tempfile::tempdir().unwrap();
+        let s = State { repo: t.path().into(), root: t.path().join("tsrc") };
+        for n in ["a", "b", "c"] {
+            fs::create_dir_all(s.workspace_dir(n).unwrap()).unwrap();
+        }
+        assert_eq!(s.allocate_index("a").unwrap(), 1);
+        assert_eq!(s.allocate_index("b").unwrap(), 2);
+        fs::remove_dir_all(s.workspace_dir("a").unwrap()).unwrap();
+        assert_eq!(s.allocate_index("c").unwrap(), 1);
+        assert_eq!(s.allocate_index("b").unwrap(), 2, "a workspace keeps its own index");
     }
 }
