@@ -23,7 +23,11 @@ git clone -q "$T/repo.git" "$T/ref"
 (cd "$T/ref" && python3 -I "$D/conformance.py") > "$T/ref.json"
 
 # Espace tomorrow-source.
-$WS create "$T/repo.git" "$SHA" "$T/snap" "$T/ws" >/dev/null
+if [ -n "${TSRC_WS:-}" ]; then
+  $WS create "$T/ws" "$SHA" --repo "$T/repo.git" --snapshot "$T/snap" >/dev/null
+else
+  $WS create "$T/repo.git" "$SHA" "$T/snap" "$T/ws" >/dev/null  # ws.sh keeps the prototype's arguments
+fi
 # TSRC_BACKEND=fuse: the same suite on a workspace switched to tsrc-fs.
 [ "${TSRC_BACKEND:-}" = fuse ] && $WS switch "$T/ws"
 $WS run "$T/ws" python3 -I "$D/conformance.py" > "$T/ws.json"

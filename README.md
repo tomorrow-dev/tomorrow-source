@@ -97,15 +97,19 @@ backend.
 cargo build --release
 cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir target   # optional: FUSE backend
 
-# One workspace per agent, over a shared snapshot of main (extracted on first use)
-tsrc ws create  path/to/repo.git main /tmp/snap-main /tmp/agent-1
-LAYERS=$(tsrc ws warm path/to/repo.git main /tmp/snap-main /tmp/warm)   # warm builds from tsrc.toml, reused
-tsrc ws run     /tmp/agent-1 --layer "$LAYERS" --cpu 200% --memory 4G -- claude -p "…"   # at /tmp/tsrc-work
-tsrc ws refresh /tmp/agent-1 path/to/repo.git main /tmp/snap-new   # follow main if no file overlaps
-tsrc ws switch  /tmp/agent-1      # move to FUSE, to rename a directory that comes from the base
-tsrc ws hold    /tmp/agent-1 &      # keep it mounted for host processes: prints <pid>, /proc/<pid>/root/tmp/tsrc-work
-tsrc ws exec    <pid> -- cargo test  # run inside a held workspace, at the shared path
-tsrc ws destroy /tmp/agent-1
+# One named workspace per agent, kept in the repository's state root (.git/tsrc), over a shared snapshot.
+# A path (./ws, /tmp/ws) works wherever a name does; --repo picks another repository than the current one.
+cd path/to/repo
+tsrc ws create  agent-1 --branch fix-login   # new branch on HEAD, or resumes fix-login; prints the directory
+LAYERS=$(tsrc ws warm .git main /tmp/snap-main /tmp/warm)   # warm builds from tsrc.toml, reused
+tsrc ws run     agent-1 --layer "$LAYERS" --cpu 200% --memory 4G -- claude -p "…"   # at /tmp/tsrc-work
+tsrc ws refresh agent-1 main      # follow main if no file overlaps
+tsrc ws switch  agent-1           # move to FUSE, to rename a directory that comes from the base
+tsrc ws hold    agent-1 --detach  # keep it mounted for host processes: prints <pid>, /proc/<pid>/root/tmp/tsrc-work
+tsrc ws exec    agent-1 -- cargo test   # run inside the held workspace, at the shared path
+tsrc ws list                      # branch, commits ahead, changed files, holder, layers fresh or stale (--json)
+tsrc ws status  agent-1           # the same for one workspace, with its changed paths
+tsrc ws destroy agent-1           # refused while held
 tsrc ws gc      /tmp/warm --keep 4   # leftovers of interrupted warm builds, least recently used warm builds
 
 # In any checkout (workspace, Git worktree, clone): lock, rebase, verify, move main
@@ -198,7 +202,7 @@ Every script is described in [bench/README.md](bench/README.md).
 ```
 crates/tsrc-ws/         Workspaces: user namespaces, overlay mounts, build layers
 crates/tsrc-integrate/  Self-integration: lock, rebase, verification from tsrc.toml, move the target branch
-crates/tsrc-cli/        The tsrc command (tsrc ws create|run|destroy, tsrc integrate)
+crates/tsrc-cli/        The tsrc command (tsrc ws ..., tsrc integrate, tsrc log)
 bench/                  Prototypes and benchmark scripts (ws.sh, tsrc-fs, real_agents*.py, sim.py, …)
 bench/results/          Raw results behind each benchmark note
 docs/benchmarks/        One note per benchmark: setup, numbers, findings, limits

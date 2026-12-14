@@ -54,6 +54,20 @@ All notable changes to this project are documented in this file. The format foll
   workspaces through a re-executed helper, without `unsafe`.
 - Guessed build layers: without `tsrc.toml`, `tsrc ws warm` declares a layer for each recognised lockfile.
 - ADR 0005: workspaces, snapshots and holders will live under a per-repository state root.
+- Named workspaces (ADR 0005): `tsrc ws create agent-1` keeps the workspace, its snapshot and its holder under
+  `<git-common-dir>/tsrc/`; every `tsrc ws` command takes a name or a path, and `--repo` picks the repository.
+- `tsrc ws create --branch`: creates the branch on the commit or resumes it; refused when another workspace or
+  worktree has it checked out.
+- `tsrc ws hold --detach` returns once the workspace is mounted, and `tsrc ws exec <name>` finds its live holder.
+- `tsrc ws list` and `tsrc ws status` (`--json`): branch, commits ahead, changed files, holder, and whether each build
+  layer is fresh; `run` and `hold` warn when a layer was warmed for other lockfiles.
+
+### Changed
+
+- `tsrc ws create <target> [rev] --repo <git-dir> --snapshot <dir>` replaces `tsrc ws create <repo> <rev> <snapshot>
+  <dir>`, and `tsrc ws refresh <target> <rev>` takes the repository and snapshot from the workspace and the state
+  root. `bench/ws.sh` keeps the prototype's arguments.
+- `tsrc ws destroy` refuses a workspace that a live process holds.
 
 ### Fixed
 

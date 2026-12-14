@@ -147,6 +147,12 @@ def main():
         integrate.write_text(INTEGRATE_SH.format(lock=run / "merge.lock", test=TEST))
         integrate.chmod(0o755)
 
+    def create_cmd(ws, base, snap):
+        # ws.sh keeps the prototype's arguments; tsrc takes the workspace first.
+        if a.tsrc:
+            return [*ws_cmd, "create", str(ws), base, "--repo", str(repo), "--snapshot", str(snap)]
+        return [*ws_cmd, "create", str(repo), base, str(snap), str(ws)]
+
     env = dict(os.environ, CARGO_BUILD_JOBS=str(a.jobs), CARGO_INCREMENTAL="0",
                GIT_AUTHOR_NAME="agent", GIT_AUTHOR_EMAIL="agent@localhost",
                GIT_COMMITTER_NAME="agent", GIT_COMMITTER_EMAIL="agent@localhost")
@@ -163,7 +169,7 @@ def main():
         snap = run / f"snap-{base[:12]}"
         snap.mkdir()
         sh(f"git -C {repo} archive {base} | tar -x -C {snap}")
-        sh([*ws_cmd, "create", str(repo), base, str(snap), str(run / "seed")], env=env)
+        sh(create_cmd(run / "seed", base, snap), env=env)
         sh([*ws_cmd, "run", str(run / "seed"), *TEST.split(), "--no-run"], env=env)
         (run / "seed" / "u" / "target").rename(run / "warm")
         env["TSRC_LAYERS"] = f"target={run / 'warm'}"
@@ -206,7 +212,7 @@ def main():
                     sh(f"git -C {repo} archive {base} | tar -x -C {tmp}")
                     tmp.rename(snap)
             ws = run / f"ws-{t['name']}-{t['attempts']}"
-            sh([*ws_cmd, "create", str(repo), base, str(snap), str(ws)], env=env)
+            sh(create_cmd(ws, base, snap), env=env)
             r = subprocess.run([*ws_cmd, "run", str(ws), *cmd], capture_output=True, text=True, env=env)
         u = parse_usage(r.stdout)
         with lk:

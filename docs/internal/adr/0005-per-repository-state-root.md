@@ -22,12 +22,14 @@ writes there:
 <git-common-dir>/tsrc/
   workspaces/<name>/     one workspace (the directory `tsrc ws create` makes today)
   snapshots/<sha>/       read-only snapshots, shared by the workspaces on that commit
-  holders/<name>.pid     pid of the live holder of <name>
+  holders/<name>         pid of the live holder of <name>, which keeps the file locked
 ```
 
 A workspace name is `[a-z0-9][a-z0-9._-]*`. Commands accept either a name, resolved under the state root of the
-repository of the current directory (or `--repo`), or an explicit path as today. `exec` accepts a name or a pid.
-Whatever reads `holders/` checks that the pid is alive and still holds that workspace before using it.
+repository of the current directory (or `--repo`), or an explicit path as today: an argument with a `/` is a path.
+`exec` accepts a name or a pid. A holder keeps an exclusive `flock` on its file, as `tsrc integrate` does on its
+lock: the kernel releases it when the holder dies, so a file that can be locked belongs to a dead holder and a reused
+pid is never mistaken for it.
 
 Rejected:
 

@@ -18,17 +18,17 @@ they run through a subscription via the agent's CLI, never through an API key.
    rerun. Next: count how often real tasks hit it.
 6. **More ecosystems**: 10 validated (bench 0005). Not testable on this machine: Java (JDK 8 too old), Gradle/Kotlin,
    C# (dotnet), Ruby, Elixir, Haskell, OCaml, Swift, Dart.
-7. **Named workspaces** (lot A; real use on a Rust and Expo monorepo, 2026-12-14): `tsrc ws exec <name> -- ...` resolves
-   the live holder, instead of a pid that changes at every `hold` and must be copied into each agent brief.
-   Workspaces, snapshots and holders live under a per-repository state root
-   ([ADR 0005](internal/adr/0005-per-repository-state-root.md)); explicit paths keep working.
-8. **`tsrc ws list` / `status`** (lot A): per workspace, branch, commits ahead of its base, changed files,
-   holder alive, layer fresh or stale. Today a host loops over pids with `exec git ...`.
-9. **`create` on a branch, `hold` in the background** (lot A): `--branch` that checks out an existing branch
-   or creates it, and a detached `hold` that returns pid and path once mounted. Hosts write the same wrapper script
-   (`new-ws.sh`); `git switch -c` failed on an existing branch when resuming interrupted work.
-10. **Stale layer warning** (lot A): at `create`/`hold`, warn when the commit's key files (`Cargo.lock`) differ
-    from the layer's key, since the agent then silently rebuilds what changed on every first build.
+7. **Named workspaces**: **done** (lot A, 2026-12-14). Workspaces, snapshots and holders live under a
+   per-repository state root ([ADR 0005](internal/adr/0005-per-repository-state-root.md)); every `tsrc ws` command
+   takes a name or a path, and `exec <name>` finds the live holder, which keeps a `flock` on its file. Seen first on a
+   Rust and Expo monorepo: a pid that changes at every `hold` had to be copied into each agent brief.
+8. **`tsrc ws list` / `status`**: **done** (lot A). Branch, commits ahead of the base, changed files, holder,
+   layers fresh or stale, without mounting; `--json` for hosts.
+9. **`create --branch`, `hold --detach`**: **done** (lot A). `--branch` creates the branch on the commit or resumes
+   it, and refuses a branch checked out in another workspace or worktree; `--detach` returns pid and path once
+   mounted. Replaces the hosts' `new-ws.sh`.
+10. **Stale layer warning**: **done** (lot A). `run` and `hold` warn on stderr when a layer was warmed for other key
+    files (`Cargo.lock`) than the workspace's base; `list` shows it. At `create` no layer is known yet.
 11. **Caps on `hold` and `exec`** (lot B): `--cpu`/`--memory` exist only on `run`, while hosts that drive
     agents through `hold`/`exec` (Tomorrow Code's file tools) get no cap at all. Seen: 3 building agents, load 14 on
     16 cores, 10 GB of swap. One budget per workspace: `hold --cpu --memory` starts the holder in a systemd scope and

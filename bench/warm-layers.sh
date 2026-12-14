@@ -30,14 +30,14 @@ for p in "${PROJECTS[@]}"; do
   cycle="$prepare && echo '// agent change' >> $file && $verify"
   [[ $file == *.ts ]] || cycle="$prepare && echo '/* agent change */' >> $file && $verify"
 
-  "$TSRC" ws create "$repo" HEAD "$d/snap" "$d/cold" >/dev/null
+  "$TSRC" ws create "$d/cold" HEAD --repo "$repo" --snapshot "$d/snap" >/dev/null
   read -r cold_s cold_rc < <(secs "$TSRC" ws run "$d/cold" sh -c "$cycle")
   read -r warm_s warm_rc < <(secs "$TSRC" ws warm "$repo" HEAD "$d/snap" "$d/cache")
   layers=$("$TSRC" ws warm "$repo" HEAD "$d/snap" "$d/cache")
-  "$TSRC" ws create "$repo" HEAD "$d/snap" "$d/agent" >/dev/null
+  "$TSRC" ws create "$d/agent" HEAD --repo "$repo" --snapshot "$d/snap" >/dev/null
   read -r agent_s agent_rc < <(secs "$TSRC" ws run "$d/agent" --layer "$layers" sh -c "$cycle")
   # The prepare step alone over the warm layer: what an agent pays before its first change.
-  "$TSRC" ws create "$repo" HEAD "$d/snap" "$d/inst" >/dev/null
+  "$TSRC" ws create "$d/inst" HEAD --repo "$repo" --snapshot "$d/snap" >/dev/null
   read -r inst_s inst_rc < <(secs "$TSRC" ws run "$d/inst" --layer "$layers" sh -c "$prepare")
   printf '{"project":"%s","prepare_s":%.2f,"prepare_rc":%s,"prepare_mb":%s,"cold_s":%.1f,"cold_rc":%s,"cold_mb":%s,"warm_once_s":%.1f,"warm_rc":%s,"warm_mb":%s,"agent_s":%.1f,"agent_rc":%s,"agent_mb":%s}\n' \
     "$name" "$inst_s" "$inst_rc" "$(mb "$d/inst/u" "$d/inst/layers")" "$cold_s" "$cold_rc" "$(mb "$d/cold/u" "$d/cold/layers")" "$warm_s" "$warm_rc" "$(mb "$d/cache")" \
