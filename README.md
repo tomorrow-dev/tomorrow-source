@@ -94,8 +94,18 @@ Linux with unprivileged user namespaces (most distributions; on Ubuntu 24.04 and
 `kernel.apparmor_restrict_unprivileged_userns` must be 0) and Git. macOS, Windows and most containers cannot mount the
 workspaces; `tsrc integrate` works everywhere.
 
+Static binaries for Linux x86_64 are attached to each [release](https://github.com/tomorrow-dev/tomorrow-source/releases):
+
 ```sh
-cargo install --locked --git https://github.com/tomorrow-dev/tomorrow-source tsrc-cli
+v=0.1.0; u=https://github.com/tomorrow-dev/tomorrow-source/releases/download/v$v
+curl -fsSLO "$u/tsrc-$v-x86_64-linux.tar.gz" -O "$u/SHA256SUMS" && sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf "tsrc-$v-x86_64-linux.tar.gz" -C ~/.local/bin   # tsrc and tsrc-fs, side by side
+```
+
+Or from source, with Rust:
+
+```sh
+cargo install --locked --git https://github.com/tomorrow-dev/tomorrow-source --tag v0.1.0 tsrc-cli
 ```
 
 `tsrc ws` needs `tsrc-fs` next to it only for the FUSE backend (`tsrc ws switch`): from a clone,
