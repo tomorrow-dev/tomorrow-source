@@ -18,35 +18,42 @@ they run through a subscription via the agent's CLI, never through an API key.
    rerun. Next: count how often real tasks hit it.
 6. **More ecosystems**: 10 validated (bench 0005). Not testable on this machine: Java (JDK 8 too old), Gradle/Kotlin,
    C# (dotnet), Ruby, Elixir, Haskell, OCaml, Swift, Dart.
-7. **Caps on `hold` and `exec`** (Allo7, 2026-12-14): `--cpu`/`--memory` exist only on `run`, while hosts that
-   drive agents through `hold`/`exec` (Tomorrow Code's file tools) get no cap at all. Seen: 3 building agents, load
-   14 on 16 cores, 10 GB of swap. Criterion: a held workspace runs every `exec` in its own scope with the caps given
-   at `hold`.
-8. **Admission for heavy commands** (Allo7): a command declared heavy (`exec --heavy`, or patterns in `tsrc.toml`)
-   waits for free memory or a machine-wide slot before it starts. Today every agent brief repeats
-   `until MemAvailable > 4 GB; do sleep 20; done` before each cargo or jest run. Criterion: no such loop left in briefs.
-9. **Named workspaces** (Allo7): `tsrc ws exec <name> -- ...` resolves the live holder, instead of a pid that changes
-   at every `hold` and must be copied into each agent brief.
-10. **`tsrc ws list` / `status`** (Allo7): per workspace, branch, commits ahead of its base, changed files, holder
-    alive, layer fresh or stale. Today a host loops over pids with `exec git ...`.
-11. **`create` on a branch, `hold` in the background** (Allo7): `--branch` that checks out an existing branch or
-    creates it, and a detached `hold` that returns pid and path once mounted. Hosts write the same wrapper script
-    (`new-ws.sh`); `git switch -c` failed on an existing branch when resuming interrupted work.
-12. **Stale layer warning** (Allo7): at `create`/`hold`, warn when the commit's key files (`Cargo.lock`) differ from
-    the layer's key, since the agent then silently rebuilds what changed on every first build.
-13. **Pull-request mode for `integrate`** (Allo7): for repositories that land through PRs, rebase on the target,
-    verify, push, and record the verified head SHA; a merge helper refuses when the PR head is no longer that SHA,
-    and cleans the workspace only once the forge reports the PR merged. Seen twice: a branch cleaned after a merge
-    that failed on a conflict.
-14. **Per-workspace environment** (Allo7): `[env]` in `tsrc.toml` with templates (`TEST_DATABASE_URL=..._${ws}`, a
-    Redis index, a Jest `--cacheDirectory`), so services and test caches are isolated without per-brief
-    instructions. Seen: a shared test database carrying another branch's migration failed 337 tests; a shared Jest
-    cache gave a green that proved nothing.
-15. **Snapshot and holder garbage collection** (Allo7): `tsrc ws gc` also removes snapshots no workspace uses and
-    dead holder files. Seen: 15 `snap-*` left in one host directory, disk at 89%.
-16. **Configuration outside the repository** (Allo7): `--config` or `~/.config/tsrc/<repo>.toml`, for repositories
-    that do not (yet) commit `tsrc.toml`. Seen: the file lived on an unmerged local branch that had to be rebased
-    before every `warm`.
+7. **Named workspaces** (lot A; Allo7, 2026-12-14): `tsrc ws exec <name> -- ...` resolves the live holder, instead
+   of a pid that changes at every `hold` and must be copied into each agent brief. Workspaces, snapshots and holders
+   live under a per-repository state root ([ADR 0005](internal/adr/0005-per-repository-state-root.md)); explicit
+   paths keep working.
+8. **`tsrc ws list` / `status`** (lot A; Allo7): per workspace, branch, commits ahead of its base, changed files,
+   holder alive, layer fresh or stale. Today a host loops over pids with `exec git ...`.
+9. **`create` on a branch, `hold` in the background** (lot A; Allo7): `--branch` that checks out an existing branch
+   or creates it, and a detached `hold` that returns pid and path once mounted. Hosts write the same wrapper script
+   (`new-ws.sh`); `git switch -c` failed on an existing branch when resuming interrupted work.
+10. **Stale layer warning** (lot A; Allo7): at `create`/`hold`, warn when the commit's key files (`Cargo.lock`) differ
+    from the layer's key, since the agent then silently rebuilds what changed on every first build.
+11. **Caps on `hold` and `exec`** (lot B; Allo7): `--cpu`/`--memory` exist only on `run`, while hosts that drive
+    agents through `hold`/`exec` (Tomorrow Code's file tools) get no cap at all. Seen: 3 building agents, load 14 on
+    16 cores, 10 GB of swap. One budget per workspace: `hold --cpu --memory` starts the holder in a systemd scope and
+    every `exec` joins that cgroup, so parallel commands of one agent share it. Criterion: with `--memory 2G`, two
+    concurrent `exec` that each allocate 1.5 GB cannot both live.
+12. **Per-workspace environment** (lot B; Allo7): `[env]` in `tsrc.toml` with the templates `${ws}` (workspace name)
+    and `${ws_index}` (a small integer, unique among live workspaces: Redis index, port), applied by `run`, `exec`
+    and `warm`. Seen: a shared test database carrying another branch's migration failed 337 tests; a shared Jest
+    cache gave a green that proved nothing. Criterion: two workspaces see distinct values with no per-brief
+    instruction.
+13. **Admission for heavy commands** (lot B; Allo7): a command is heavy when run with `exec --heavy` or when it
+    starts with a pattern of `[admission] heavy` in `tsrc.toml`. It waits for a machine-wide slot (`flock` files,
+    released when the holder dies; `nproc/4` by default) and for `MemAvailable` above a threshold (4 GB by default).
+    Today every agent brief repeats `until MemAvailable > 4 GB; do sleep 20; done`. Criterion: no such loop left in
+    briefs.
+14. **Snapshot and holder garbage collection** (lot C; Allo7): `tsrc ws gc` also removes the snapshots no workspace
+    uses and the files of dead holders, under the state root. Seen: 15 `snap-*` left in one host directory, disk at
+    89%.
+15. **Configuration outside the repository** (lot C; Allo7): `--config` > the repository's `tsrc.toml` >
+    `~/.config/tsrc/<repo>.toml`, the last one only for repositories that do not (yet) commit `tsrc.toml`. Seen: the
+    file lived on an unmerged local branch that had to be rebased before every `warm`.
+16. **Pull-request mode for `integrate`** (lot D, ADR first; Allo7): for repositories that land through PRs, rebase
+    on the target, verify, push, and record the verified head SHA; a merge helper refuses when the PR head is no
+    longer that SHA, and cleans the workspace only once the forge reports the PR merged. GitHub through `gh` only.
+    Seen twice: a branch cleaned after a merge that failed on a conflict.
 
 ## Build
 
