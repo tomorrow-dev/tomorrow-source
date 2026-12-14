@@ -18,36 +18,65 @@ they run through a subscription via the agent's CLI, never through an API key.
    rerun. Next: count how often real tasks hit it.
 6. **More ecosystems**: 10 validated (bench 0005). Not testable on this machine: Java (JDK 8 too old), Gradle/Kotlin,
    C# (dotnet), Ruby, Elixir, Haskell, OCaml, Swift, Dart.
+7. **Caps on `hold` and `exec`** (Allo7, 2026-12-14): `--cpu`/`--memory` exist only on `run`, while hosts that
+   drive agents through `hold`/`exec` (Tomorrow Code's file tools) get no cap at all. Seen: 3 building agents, load
+   14 on 16 cores, 10 GB of swap. Criterion: a held workspace runs every `exec` in its own scope with the caps given
+   at `hold`.
+8. **Admission for heavy commands** (Allo7): a command declared heavy (`exec --heavy`, or patterns in `tsrc.toml`)
+   waits for free memory or a machine-wide slot before it starts. Today every agent brief repeats
+   `until MemAvailable > 4 GB; do sleep 20; done` before each cargo or jest run. Criterion: no such loop left in briefs.
+9. **Named workspaces** (Allo7): `tsrc ws exec <name> -- ...` resolves the live holder, instead of a pid that changes
+   at every `hold` and must be copied into each agent brief.
+10. **`tsrc ws list` / `status`** (Allo7): per workspace, branch, commits ahead of its base, changed files, holder
+    alive, layer fresh or stale. Today a host loops over pids with `exec git ...`.
+11. **`create` on a branch, `hold` in the background** (Allo7): `--branch` that checks out an existing branch or
+    creates it, and a detached `hold` that returns pid and path once mounted. Hosts write the same wrapper script
+    (`new-ws.sh`); `git switch -c` failed on an existing branch when resuming interrupted work.
+12. **Stale layer warning** (Allo7): at `create`/`hold`, warn when the commit's key files (`Cargo.lock`) differ from
+    the layer's key, since the agent then silently rebuilds what changed on every first build.
+13. **Pull-request mode for `integrate`** (Allo7): for repositories that land through PRs, rebase on the target,
+    verify, push, and record the verified head SHA; a merge helper refuses when the PR head is no longer that SHA,
+    and cleans the workspace only once the forge reports the PR merged. Seen twice: a branch cleaned after a merge
+    that failed on a conflict.
+14. **Per-workspace environment** (Allo7): `[env]` in `tsrc.toml` with templates (`TEST_DATABASE_URL=..._${ws}`, a
+    Redis index, a Jest `--cacheDirectory`), so services and test caches are isolated without per-brief
+    instructions. Seen: a shared test database carrying another branch's migration failed 337 tests; a shared Jest
+    cache gave a green that proved nothing.
+15. **Snapshot and holder garbage collection** (Allo7): `tsrc ws gc` also removes snapshots no workspace uses and
+    dead holder files. Seen: 15 `snap-*` left in one host directory, disk at 89%.
+16. **Configuration outside the repository** (Allo7): `--config` or `~/.config/tsrc/<repo>.toml`, for repositories
+    that do not (yet) commit `tsrc.toml`. Seen: the file lived on an unmerged local branch that had to be rebased
+    before every `warm`.
 
 ## Build
 
-7. Cargo workspace skeleton: done for `tsrc-ws` and `tsrc-cli`; `tsrc-store` and `tsrc-daemon` to come.
-8. `tsrc-ws`: **started**, `tsrc ws create|run|destroy` at parity with `ws.sh` on overlayfs (conformance 23/24).
+17. Cargo workspace skeleton: done for `tsrc-ws` and `tsrc-cli`; `tsrc-store` and `tsrc-daemon` to come.
+18. `tsrc-ws`: **started**, `tsrc ws create|run|destroy` at parity with `ws.sh` on overlayfs (conformance 23/24).
    `tsrc ws switch` moves a workspace to tsrc-fs (changes kept, `git mv` of a base directory works). Conformance:
    overlay 23/24 (no rename of base directories), FUSE 23/24 (no `O_TMPFILE`: fuser 0.15 lacks FUSE_TMPFILE). `tsrc ws refresh`
    moves the base forward when the agent touched none of the changed files (bench 0008). Remaining: `O_TMPFILE` on FUSE.
-9. `tsrc integrate`: **done**: lock, rebase, declared verification (`tsrc.toml`), move the target by compare and
+19. `tsrc integrate`: **done**: lock, rebase, declared verification (`tsrc.toml`), move the target by compare and
    swap, union merges for declared files; works in any Git checkout. Next: use it in the real-agent benches.
-10. `tsrc-daemon`: operation log **done** (`tsrc log`: one JSON line per `tsrc integrate`, in the common git dir).
+20. `tsrc-daemon`: operation log **done** (`tsrc log`: one JSON line per `tsrc integrate`, in the common git dir).
     Crash recovery: atomic `tsrc ws create`, `tsrc ws gc`; the lock of
     `tsrc integrate` is a `flock`, released when its holder dies, and `main` moves by compare and swap. Per-agent cgroups: **done** (`tsrc ws run --cpu --memory`). Warm builds: **done** (`tsrc ws warm`, keyed by
     lockfiles; `tsrc ws gc` evicts and cleans after crashes).
-11. **`tsrc ws hold` and `tsrc ws exec`**: **done**. A holder process in the outer namespaces, so a host process (Tomorrow
+21. **`tsrc ws hold` and `tsrc ws exec`**: **done**. A holder process in the outer namespaces, so a host process (Tomorrow
     Code's file tools) reaches the workspace at `/proc/<pid>/root/tmp/tsrc-work` and runs commands inside it
     ([integration guide](integration/tomorrow-code.md)).
-12. **Native in Tomorrow Code** (ADR 0003, point 7): pinned crate dependency behind a workspace-provider interface in
+22. **Native in Tomorrow Code** (ADR 0003, point 7): pinned crate dependency behind a workspace-provider interface in
     `tmrw-worktree`, on by default after a probe mount, silent fallback to Git worktrees; `tsrc integrate` everywhere.
     Preconditions: item 1 measured, crash recovery, base refresh, stable API. Coordinate with Tomorrow Code's owners.
-13. MCP server: **deferred** (2026-12-09); Tomorrow Code integrates through the crates. When it comes: stdio with
+23. MCP server: **deferred** (2026-12-09); Tomorrow Code integrates through the crates. When it comes: stdio with
     `rmcp`, the whole workspace lifecycle. `tomorrow-trace` crate.
-14. Optional: a merge queue for repositories whose verification is too slow to run under a lock; tsrc-fs early
+24. Optional: a merge queue for repositories whose verification is too slow to run under a lock; tsrc-fs early
     conflict detection; native storage, then several machines.
-15. **pnpm in a warm layer**: **done** ([bench 0016](benchmarks/0016-pnpm-warm-layer.md): 0.54 s, 2 MB). A pnpm `node_modules` (symlinks into `.pnpm`) works in workspaces; tsrc sets the global
+25. **pnpm in a warm layer**: **done** ([bench 0016](benchmarks/0016-pnpm-warm-layer.md): 0.54 s, 2 MB). A pnpm `node_modules` (symlinks into `.pnpm`) works in workspaces; tsrc sets the global
     stores of package managers that link (pnpm, Bun, uv) to one path shared by every workspace and warm build
     (`/tmp/tsrc-cache`). Criterion: `pnpm install --frozen-lockfile` over the warm layer writes < 5 MB in < 1 s.
-16. **Guessed layers**: **done**. Without `tsrc.toml`, an extensible table (lockfile -> layer directory, key, warm command)
+26. **Guessed layers**: **done**. Without `tsrc.toml`, an extensible table (lockfile -> layer directory, key, warm command)
     declares the layer of each recognised ecosystem; an unknown repository runs without layers; `tsrc.toml` wins.
-17. **Work directory recreated**: **done**: every mount (`run`, `hold`, `warm`) creates it when missing, checked
+27. **Work directory recreated**: **done**: every mount (`run`, `hold`, `warm`) creates it when missing, checked
     with a missing `TSRC_WORK` (2026-12-13).
 
 ## Done
