@@ -1,7 +1,8 @@
 //! `tsrc.toml`: what a repository declares to Tomorrow Source.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -174,6 +175,67 @@ impl Config {
     }
 }
 
+/// The configuration of the repository whose git dir is `repo`, from the first of: the file named by `TSRC_CONFIG`
+/// (`tsrc --config`), the repository's own `tsrc.toml` (`in_repo`, its text), the user's file for that repository
+/// ([`user_file`]). `None` when there is none: callers then use their defaults (guessed build layers, `main`).
+///
+/// # Errors
+/// If the chosen file cannot be read or does not parse.
+pub fn resolve(in_repo: Option<&str>, repo: &Path) -> Result<Option<Config>> {
+    let explicit = std::env::var_os("TSRC_CONFIG").filter(|v| !v.is_empty()).map(PathBuf::from);
+    resolve_from(explicit.as_deref(), in_repo, user_file(repo).as_deref())
+}
+
+fn resolve_from(explicit: Option<&Path>, in_repo: Option<&str>, user: Option<&Path>) -> Result<Option<Config>> {
+    let read = |p: &Path| -> Result<Config> {
+        let text = fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
+        Config::parse(&text).with_context(|| format!("{}", p.display()))
+    };
+    if let Some(p) = explicit {
+        return read(p).map(Some);
+    }
+    if let Some(text) = in_repo {
+        return Config::parse(text).context("tsrc.toml").map(Some);
+    }
+    match user {
+        Some(p) if p.is_file() => read(p).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// `$XDG_CONFIG_HOME/tsrc/<name>.toml` (default `~/.config`), where `<name>` is the repository's: the last part of
+/// its `origin` URL, else its directory, without `.git`. For repositories that do not commit a `tsrc.toml`.
+#[must_use]
+pub fn user_file(repo: &Path) -> Option<PathBuf> {
+    let home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(home.join("tsrc").join(format!("{}.toml", repo_name(repo)?)))
+}
+
+/// The name of the repository whose git dir is `repo`, as [`user_file`] uses it.
+#[must_use]
+pub fn repo_name(repo: &Path) -> Option<String> {
+    let origin = Command::new("git")
+        .arg("--git-dir")
+        .arg(repo)
+        .args(["config", "--get", "remote.origin.url"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    let from_dir = || {
+        let repo = fs::canonicalize(repo).ok()?;
+        let dir = if repo.file_name()? == ".git" { repo.parent()? } else { &repo };
+        Some(dir.file_name()?.to_string_lossy().into_owned())
+    };
+    let raw = origin.filter(|o| !o.is_empty()).or_else(from_dir)?;
+    let last = raw.trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Build {
@@ -292,6 +354,36 @@ mod tests {
         assert_eq!(Admission::default().min_available_bytes().unwrap(), 4 << 30);
         assert_eq!(parse_size("1024").unwrap(), 1024);
         assert!(parse_size("4X").is_err());
+    }
+
+    #[test]
+    fn resolves_in_order() {
+        let t = tempfile::tempdir().unwrap();
+        let (explicit, user) = (t.path().join("explicit.toml"), t.path().join("user.toml"));
+        fs::write(&explicit, "[integrate]\ntarget = \"explicit\"\n").unwrap();
+        fs::write(&user, "[integrate]\ntarget = \"user\"\n").unwrap();
+        let repo = Some("[integrate]\ntarget = \"repo\"\n");
+        let target = |c: Option<Config>| c.map(|c| c.integrate.target);
+        assert_eq!(target(resolve_from(Some(&explicit), repo, Some(&user)).unwrap()).as_deref(), Some("explicit"));
+        assert_eq!(target(resolve_from(None, repo, Some(&user)).unwrap()).as_deref(), Some("repo"));
+        assert_eq!(target(resolve_from(None, None, Some(&user)).unwrap()).as_deref(), Some("user"));
+        assert_eq!(resolve_from(None, None, Some(&t.path().join("missing.toml"))).unwrap(), None);
+        assert!(resolve_from(Some(&t.path().join("missing.toml")), repo, None).is_err(), "an explicit file must exist");
+    }
+
+    #[test]
+    fn names_repositories() {
+        let t = tempfile::tempdir().unwrap();
+        let clone = t.path().join("my-app");
+        fs::create_dir_all(&clone).unwrap();
+        let git =
+            |args: &[&str]| assert!(Command::new("git").current_dir(&clone).args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        assert_eq!(repo_name(&clone.join(".git")).as_deref(), Some("my-app"));
+        git(&["remote", "add", "origin", "git@github.com:org/upstream.git"]);
+        assert_eq!(repo_name(&clone.join(".git")).as_deref(), Some("upstream"));
+        git(&["remote", "set-url", "origin", "https://example.com/org/other/"]);
+        assert_eq!(repo_name(&clone.join(".git")).as_deref(), Some("other"));
     }
 
     #[test]

@@ -97,3 +97,51 @@ fn a_summary_needs_no_mount() {
     assert!(json.contains(r#""changed":["new.txt"]"#), "{json}");
     assert!(json.contains(r#""branch":null"#), "{json}");
 }
+
+#[test]
+fn gc_keeps_what_workspaces_use() {
+    let (t, src, state) = setup();
+    let ws = create(&state, "agent-1");
+    // A snapshot of another commit that no workspace uses, older than the grace period.
+    let old = state.snapshot_dir("0000000000000000000000000000000000000000");
+    fs::create_dir_all(old.join("dir")).unwrap();
+    std::fs::File::open(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    // One just extracted: kept, a `create` may be about to use it.
+    let fresh = state.snapshot_dir("1111111111111111111111111111111111111111");
+    fs::create_dir_all(&fresh).unwrap();
+    // Leftovers of a dead process, and the file of a dead holder.
+    let leftover = state.root.join("snapshots/2222.tmp-999999999");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::create_dir_all(state.root.join("holders")).unwrap();
+    fs::write(state.root.join("holders/agent-1"), "1\n").unwrap();
+    // A workspace made by path, over a snapshot of the state root.
+    fs::write(src.join("b.txt"), "b\n").unwrap();
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "b"]);
+    let sha = tsrc_ws::resolve(&state.repo, "HEAD").unwrap();
+    let by_path =
+        Workspace::create(&state.repo, &sha, &state.snapshot_dir(&sha), &t.path().join("p"), Path::new("/tmp/x"))
+            .unwrap();
+    state.register_path(&by_path.dir).unwrap();
+    std::fs::File::open(by_path.lower().unwrap())
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    std::fs::File::open(ws.lower().unwrap())
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+
+    let mut removed = state.gc().unwrap();
+    removed.sort();
+    assert_eq!(removed, [state.root.join("holders/agent-1"), old, leftover]);
+    assert!(ws.lower().unwrap().is_dir() && by_path.lower().unwrap().is_dir() && fresh.is_dir());
+
+    // Once the path workspace is gone, its snapshot goes too.
+    let by_path_snapshot = by_path.lower().unwrap();
+    fs::remove_dir_all(&by_path.dir).unwrap();
+    assert_eq!(state.gc().unwrap(), [by_path_snapshot]);
+}
