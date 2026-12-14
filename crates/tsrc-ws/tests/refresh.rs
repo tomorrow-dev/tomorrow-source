@@ -93,3 +93,72 @@ fn stays_when_the_agent_has_commits() {
     advance(&src, "dir/b.txt");
     assert_eq!(ws.refresh(&src.join(".git"), "main", &t.path().join("snap-2")).unwrap(), Refresh::HasCommits);
 }
+
+#[test]
+fn non_ascii_paths_overlap_and_move() {
+    let (t, src, ws) = setup();
+    fs::write(src.join("café.txt"), "a\n").unwrap();
+    fs::write(src.join("naïve.txt"), "a\n").unwrap();
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "accents"]);
+    let r = ws.refresh(&src.join(".git"), "main", &t.path().join("snap-2")).unwrap();
+    assert!(matches!(r, Refresh::Moved { .. }), "{r:?}");
+
+    // The agent edits one of them; upstream changes both.
+    fs::write(ws.dir.join("u/café.txt"), "agent\n").unwrap();
+    fs::write(src.join("café.txt"), "upstream\n").unwrap();
+    fs::write(src.join("naïve.txt"), "upstream\n").unwrap();
+    git(&src, &["commit", "-qam", "both"]);
+    let r = ws.refresh(&src.join(".git"), "main", &t.path().join("snap-3")).unwrap();
+    assert_eq!(r, Refresh::Overlap { paths: vec!["café.txt".into()] });
+
+    // Without the agent's edit, the base moves and the index follows, accents included.
+    fs::remove_file(ws.dir.join("u/café.txt")).unwrap();
+    let r = ws.refresh(&src.join(".git"), "main", &t.path().join("snap-3")).unwrap();
+    assert!(matches!(r, Refresh::Moved { .. }), "{r:?}");
+    let gitdir = ws.dir.join("git");
+    let staged = git(&ws.dir, &["--git-dir", gitdir.to_str().unwrap(), "diff", "--cached", "--name-only"]);
+    assert_eq!(staged, "", "the index matches the new base");
+}
+
+#[test]
+fn a_branch_moves_with_its_workspace() {
+    let (t, src, ws) = setup();
+    ws.attach_branch("feat").unwrap();
+    let new = advance(&src, "dir/b.txt");
+    let r = ws.refresh(&src.join(".git"), "main", &t.path().join("snap-2")).unwrap();
+    assert!(matches!(r, Refresh::Moved { .. }), "{r:?}");
+    assert_eq!(ws.branch().unwrap().as_deref(), Some("feat"), "the workspace stays on its branch");
+    assert_eq!(git(&src, &["rev-parse", "feat"]), new);
+}
+
+#[test]
+fn snapshots_are_the_commit_whatever_its_export_attributes() {
+    let t = tempfile::tempdir().unwrap();
+    let src = t.path().join("src");
+    fs::create_dir_all(src.join("tests")).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    fs::write(src.join(".gitattributes"), "/tests export-ignore\nver.txt export-subst\n").unwrap();
+    fs::write(src.join("tests/t.txt"), "t\n").unwrap();
+    fs::write(src.join("ver.txt"), "$Format:%H$\n").unwrap();
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "init"]);
+    let ws =
+        Workspace::create(&src.join(".git"), "main", &t.path().join("snap"), &t.path().join("ws"), Path::new("/x"))
+            .unwrap();
+    let lower = ws.lower().unwrap();
+    assert_eq!(fs::read_to_string(lower.join("tests/t.txt")).unwrap(), "t\n");
+    assert_eq!(fs::read_to_string(lower.join("ver.txt")).unwrap(), "$Format:%H$\n");
+    assert!(!lower.join(".tsrc-index").exists());
+}
+
+#[test]
+fn only_workspaces_are_destroyed() {
+    let t = tempfile::tempdir().unwrap();
+    let victim = t.path().join("victim");
+    fs::create_dir_all(victim.join("src")).unwrap();
+    fs::write(victim.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let err = Workspace::open(&victim, "/x").destroy().unwrap_err();
+    assert!(err.to_string().contains("is not a tsrc workspace"), "{err}");
+    assert!(victim.join("src/main.rs").exists());
+}

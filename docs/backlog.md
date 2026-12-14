@@ -78,7 +78,7 @@ A fresh-context review of the crates and `tsrc-fs`: the style passes (clippy ped
 atomic create), the behaviour does not yet. Five defects were reproduced. All of F1 to F5 lands before the tag;
 the nice-to-haves go to 0.2.
 
-- **F1, data safety**: snapshots made with `git archive` drop `export-ignore` files and rewrite `export-subst` ones,
+- **F1, data safety**: **done** (2026-12-14). Snapshots made with `git archive` drop `export-ignore` files and rewrite `export-subst` ones,
   so agents start on a dirty tree (extract from the tree instead); `refresh` parses paths without `-z` (misses
   overlaps and corrupts the index on non-ASCII paths, one argv for every path), detaches a branch workspace (move the
   branch instead), and resolves `rev` twice (a snapshot named after one commit can hold another); `destroy`, `switch`,
@@ -136,7 +136,7 @@ the nice-to-haves go to 0.2.
     conflict detection; native storage, then several machines.
 25. **pnpm in a warm layer**: **done** ([bench 0016](benchmarks/0016-pnpm-warm-layer.md): 0.54 s, 2 MB). A pnpm `node_modules` (symlinks into `.pnpm`) works in workspaces; tsrc sets the global
     stores of package managers that link (pnpm, Bun, uv) to one path shared by every workspace and warm build
-    (`/tmp/tsrc-cache`). Criterion: `pnpm install --frozen-lockfile` over the warm layer writes < 5 MB in < 1 s.
+    (the user's cache, `~/.cache/tsrc`). Criterion: `pnpm install --frozen-lockfile` over the warm layer writes < 5 MB in < 1 s.
 26. **Guessed layers**: **done**. Without `tsrc.toml`, an extensible table (lockfile -> layer directory, key, warm command)
     declares the layer of each recognised ecosystem; an unknown repository runs without layers; `tsrc.toml` wins.
 27. **Work directory recreated**: **done**: every mount (`run`, `hold`, `warm`) creates it when missing, checked

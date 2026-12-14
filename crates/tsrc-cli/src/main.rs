@@ -27,8 +27,6 @@ enum Top {
     /// Create, enter and delete agent workspaces.
     #[command(subcommand)]
     Ws(Ws),
-    /// Integrate the current work: lock, rebase on the target branch, verify (tsrc.toml), move the target forward.
-    /// Exits 1 when the agent must act (conflict, failing verification), with what to do.
     /// The last entries of the operation log: one JSON object per `tsrc integrate`, shared by every checkout.
     Log {
         #[arg(long, default_value = ".")]
@@ -37,6 +35,8 @@ enum Top {
         #[arg(short, default_value_t = 20)]
         n: usize,
     },
+    /// Integrate the current work: lock, rebase on the target branch, verify (tsrc.toml), move the target forward.
+    /// Exits 1 when the agent must act (conflict, failing verification), with what to do.
     Integrate {
         /// Any directory of the checkout.
         #[arg(long, default_value = ".")]
@@ -205,9 +205,12 @@ impl At {
             let state = self.state()?;
             let dir = state.workspace_dir(target)?;
             ensure!(dir.is_dir(), "no workspace {target} in {}", state.root.display());
-            return Ok((Workspace::open(dir, work()), Some((state, target.to_owned()))));
+            let ws = Workspace::open(dir, work());
+            ws.check()?;
+            return Ok((ws, Some((state, target.to_owned()))));
         }
         let ws = Workspace::open(target, work());
+        ws.check()?;
         let named = State::of_workspace(&ws).ok().and_then(|s| s.name_of(&ws).map(|n| (s, n)));
         Ok((ws, named))
     }
@@ -576,11 +579,10 @@ fn ws_command(ws: Ws) -> Result<ExitCode> {
         Ws::Refresh { target, rev, at, snapshot } => {
             let (ws, _) = at.open(&target)?;
             let state = State::of(&ws.repo()?)?;
-            let snapshot = match snapshot {
-                Some(s) => s,
-                None => state.snapshot_dir(&tsrc_ws::resolve(&state.repo, &rev)?),
-            };
-            let r = ws.refresh(&state.repo, &rev, &snapshot)?;
+            // Resolved once: the snapshot is named after the commit it holds, even if `rev` moves meanwhile.
+            let sha = tsrc_ws::resolve(&state.repo, &rev)?;
+            let snapshot = snapshot.unwrap_or_else(|| state.snapshot_dir(&sha));
+            let r = ws.refresh(&state.repo, &sha, &snapshot)?;
             let moved = matches!(r, Refresh::Moved { .. } | Refresh::UpToDate);
             match r {
                 Refresh::Moved { from, to } => println!("MOVED {from} -> {to}"),

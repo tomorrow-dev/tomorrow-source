@@ -10,7 +10,7 @@ N agents (Claude Code in headless mode) work through the same task list on more-
         bisection) and sends a conflicting or failing change back to an agent.
 
 Usage: real_agents.py --mode git|tsrc [--agents N] [--tasks K] [--model sonnet] [--out results.jsonl]
-Environment: TSRC_AGENT_CMD (default: sam-claude), the CLI used to run an agent.
+Environment: TSRC_AGENT_CMD (default: claude), the CLI used to run an agent.
 """
 
 import argparse
@@ -154,7 +154,7 @@ def setup(run):
 def agent_cmd(prompt, model, max_turns, integrate=None):
     """Headless agent with an explicit allowlist: file tools, git, the test command and, in git mode, the
     integration script. Anything else is refused without a prompt; nothing runs with bypassed permissions."""
-    base = os.environ.get("TSRC_AGENT_CMD", "sam-claude").split()
+    base = os.environ.get("TSRC_AGENT_CMD", "claude").split()
     allowed = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(git:*)", f"Bash(PYTHONPATH=. {PY}:*)"]
     if integrate:
         allowed.append(f"Bash({integrate}:*)")

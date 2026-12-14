@@ -12,7 +12,7 @@ Only the workspace differs:
 
 Usage: real_agents_build.py --mode git-sccache|ws-layers [--project fd|tmrw] [--agents N] [--tasks K]
                              [--out results.jsonl]
-Environment: TSRC_AGENT_CMD (default: sam-claude), the CLI used to run an agent.
+Environment: TSRC_AGENT_CMD (default: claude), the CLI used to run an agent.
 """
 
 import argparse
@@ -118,7 +118,7 @@ def sh(cmd, cwd=None, check=True, env=None):
 
 
 def agent_cmd(prompt, model, max_turns, integrate):
-    base = os.environ.get("TSRC_AGENT_CMD", "sam-claude").split()
+    base = os.environ.get("TSRC_AGENT_CMD", "claude").split()
     allowed = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(git:*)", "Bash(cargo:*)", f"Bash({integrate}:*)"]
     return base + [
         "-p",
