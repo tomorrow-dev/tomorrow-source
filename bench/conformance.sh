@@ -32,7 +32,7 @@ fi
 [ "${TSRC_BACKEND:-}" = fuse ] && $WS switch "$T/ws"
 $WS run "$T/ws" python3 -I "$D/conformance.py" > "$T/ws.json"
 
-python3 - "$T/ref.json" "$T/ws.json" <<'EOF'
+python3 - "$T/ref.json" "$T/ws.json" "${TSRC_EXPECT_DIFF:--}" <<'EOF'
 import json, sys
 ref, ws = (json.load(open(p)) for p in sys.argv[1:3])
 diff = [k for k in ref if ref[k] != ws.get(k)]
@@ -40,4 +40,10 @@ for k in sorted(ref):
     mark = "DIFF" if k in diff else "ok  "
     print(f"{mark} {k:36} ref={json.dumps(ref[k], ensure_ascii=False)[:60]}" + (f"  ws={json.dumps(ws.get(k), ensure_ascii=False)[:60]}" if k in diff else ""))
 print(f"\n{len(ref) - len(diff)}/{len(ref)} identical behaviours")
+# TSRC_EXPECT_DIFF: the known differences, comma-separated; any other one fails the run (scripts/check.sh).
+expected = {k for k in sys.argv[3].split(",") if k}
+unexpected = sorted(set(diff) - expected)
+if sys.argv[3] != "-" and unexpected:
+    print(f"unexpected differences: {', '.join(unexpected)}")
+    sys.exit(1)
 EOF

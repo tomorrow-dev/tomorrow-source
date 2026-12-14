@@ -29,7 +29,7 @@ and [`uv`](https://docs.astral.sh/uv/) (it runs ShellCheck and Ruff without inst
 | `docs/adr/` | Architecture decision records. The highest number in force is the current design. |
 | `docs/spec/` | Specifications meant to outlive this repository, such as the tomorrow-trace provenance format. |
 | `docs/backlog.md` | This repository's tracker. |
-| `scripts/check.sh` | Every check, in one command. |
+| `scripts/check.sh` | Every check, in one command: lint, unit and end-to-end tests, conformance on overlayfs and FUSE. Mounting tests need unprivileged user namespaces (and systemd's user manager for the budget test); without them they are skipped with a message. |
 
 ## Make a change
 

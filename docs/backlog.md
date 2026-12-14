@@ -106,7 +106,7 @@ the nice-to-haves go to 0.2.
   `Config::load`; `tsrc-ws` and the CLI split into modules; one JSON encoder (`serde_json`); exit code 125 for tsrc's
   own errors and 128+N for signals; `warm` follows the state root and `--repo`; `tsrc ws stop <name>`; context on
   missing `systemd-run`; ADR 0004 and 0005 corrected.
-- **F5, tests in the gate**: mounted end-to-end tests of `create`, `run`, `hold`, `exec`, `destroy`, `switch`, budget,
+- **F5, tests in the gate**: **done** (2026-12-14). Mounted end-to-end tests of `create`, `run`, `hold`, `exec`, `destroy`, `switch`, budget,
   admission and `--detach` (skipped, and said so, without user namespaces or `systemd --user`); CLI tests (help, exit
   codes, `--config`, `gc` in a fresh repository); `export-ignore`, non-ASCII refresh and branch refresh as
   regressions; the conformance suite on overlayfs and FUSE in `scripts/check.sh`.

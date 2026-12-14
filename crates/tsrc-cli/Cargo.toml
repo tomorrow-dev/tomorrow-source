@@ -22,3 +22,6 @@ nix.workspace = true
 tsrc-config.workspace = true
 tsrc-integrate.workspace = true
 tsrc-ws.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
