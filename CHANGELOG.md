@@ -12,7 +12,8 @@ All notable changes to this project are documented in this file. The format foll
   (ADR 0002), replacing parts of ADR 0001.
 - tomorrow-trace, a draft provenance format for changes made by coding agents.
 - Benchmarks 0001 to 0012: workspaces against Git worktrees, end-to-end simulation, real verification, shared build
-  caches, ecosystems, layered build artifacts, a behaviour-based conformance suite, stale bases, density with per-agent limits, real agents against plain Git worktrees, and real agents on a project with a real build:
+  caches, ecosystems, layered build artifacts, a behaviour-based conformance suite, stale bases, density with
+  per-agent limits, real agents against plain Git worktrees, and real agents on a project with a real build:
   Tomorrow Source workspaces are 7.4× faster than Git worktrees with sccache (bench 0012).
 - ADR 0003: lightweight workspaces with shared warm builds, and agents that integrate their own work; it replaces the
   central merge queue of ADR 0002.
@@ -47,3 +48,14 @@ All notable changes to this project are documented in this file. The format foll
 - `ws.sh switch`: move a workspace from overlayfs to tsrc-fs, keeping its changes, to rename directories from
   the base.
 - Prototypes: `tsrc-fs` (FUSE workspace), `ws.sh` (universal workspace), `sim.py` (agents and merge queue).
+- Bench 0016 and shared package stores: pnpm, Bun and uv keep one global store for every workspace and warm
+  build, so `pnpm install --frozen-lockfile` over a warm `node_modules` writes 2 MB in 0.54 s.
+- `Workspace::command` and `Workspace::destroy_command` (ADR 0004): a multi-threaded host runs and destroys
+  workspaces through a re-executed helper, without `unsafe`.
+- Guessed build layers: without `tsrc.toml`, `tsrc ws warm` declares a layer for each recognised lockfile.
+- ADR 0005: workspaces, snapshots and holders will live under a per-repository state root.
+
+### Fixed
+
+- Commands in a workspace run without the host's rustc wrapper (sccache), whose server cannot see the workspace.
+- Every mount (`run`, `hold`, `warm`) recreates a missing work directory.

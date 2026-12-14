@@ -4,6 +4,10 @@ Tomorrow Source is a research preview: the documentation is the architecture, th
 
 ## Architecture
 
+- [ADR 0005 — workspaces, snapshots and holders under a per-repository state root](internal/adr/0005-per-repository-state-root.md):
+  what names, `list` and garbage collection rest on.
+- [ADR 0004 — a threaded host enters a workspace through a re-executed helper](internal/adr/0004-namespace-helper-for-threaded-hosts.md):
+  how an async host runs and destroys workspaces without `unsafe`.
 - [ADR 0003 — lightweight workspaces with shared warm builds, agents that integrate their own work](internal/adr/0003-workspaces-and-self-integration.md):
   the current design, decided by the real-agent benchmarks.
 - [ADR 0002 — layered daemon, merge queue first, overlayfs by default](internal/adr/0002-layered-daemon-overlay-first-merge-queue.md):

@@ -7,11 +7,11 @@ status: accepted
 ## Context
 
 `tsrc ws` keeps no state of its own: the caller passes every path (repository, snapshot, workspace directory, warm
-cache) and gets back a holder pid that changes at every `hold`. Hosts driving several agents on a real project
-(Allo7, 2026-12-14) each rebuilt the same bookkeeping around it: a wrapper that creates and holds a workspace, a pid
-copied into every agent brief, a loop over pids to know which branch each workspace is on, and no way to tell which
-snapshots are still used (15 `snap-*` left behind, disk at 89%). Named workspaces, `list`, a detached `hold` and a
-garbage collector of snapshots all need tsrc to know where its workspaces are.
+cache) and gets back a holder pid that changes at every `hold`. Hosts driving several agents on a real project (a Rust
+and Expo monorepo, 2026-12-14) each rebuilt the same bookkeeping around it: a wrapper that creates and holds a
+workspace, a pid copied into every agent brief, a loop over pids to know which branch each workspace is on, and no way
+to tell which snapshots are still used (15 `snap-*` left behind, disk at 89%). Named workspaces, `list`, a detached
+`hold` and a garbage collector of snapshots all need tsrc to know where its workspaces are.
 
 ## Decision
 
