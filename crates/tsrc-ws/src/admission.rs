@@ -24,7 +24,8 @@ const POLL: Duration = Duration::from_secs(1);
 /// If the slot directory cannot be used or the configuration is invalid.
 pub fn admit(admission: &Admission) -> Result<Slot> {
     let slots = admission.slots.unwrap_or_else(default_slots).max(1);
-    let min = admission.min_available_bytes()?;
+    // Never more than half the machine's memory: a threshold above what can ever be free would wait forever.
+    let min = admission.min_available_bytes()?.min(meminfo("MemTotal:")? / 2);
     let dir = slot_dir();
     fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let mut said = false;
@@ -74,12 +75,17 @@ fn slot_dir() -> PathBuf {
 
 /// `MemAvailable` from `/proc/meminfo`, in bytes.
 fn mem_available() -> Result<u64> {
+    meminfo("MemAvailable:")
+}
+
+/// A field of `/proc/meminfo`, in bytes.
+fn meminfo(field: &str) -> Result<u64> {
     let info = fs::read_to_string("/proc/meminfo")?;
     let kb = info
         .lines()
-        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .find_map(|l| l.strip_prefix(field))
         .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
-        .context("no MemAvailable in /proc/meminfo")?;
+        .with_context(|| format!("no {field} in /proc/meminfo"))?;
     Ok(kb * 1024)
 }
 

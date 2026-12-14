@@ -86,7 +86,7 @@ the nice-to-haves go to 0.2.
   stores and admission slots live in shared `/tmp` paths another user can take over (per-user directories); `tsrc
   --help` shows `integrate`'s text on `log`; `sam-claude` (a personal wrapper) is the default agent command of the
   real-agent benches.
-- **F2, robustness**: two `create --branch` at once can attach the same branch (one lock across check and attach);
+- **F2, robustness**: **done** (2026-12-14). Two `create --branch` at once can attach the same branch (one lock across check and attach);
   `run` and path workspaces record no holder, so `destroy`, `switch` and `refresh` go ahead under a live agent (`run`
   takes a shared lock, mutations an exclusive one; `switch` writes `backend` crash-safely); `gc` can delete a snapshot
   or warm build still mounted after a `refresh` (record what each mount uses); a holder whose pid is not written yet

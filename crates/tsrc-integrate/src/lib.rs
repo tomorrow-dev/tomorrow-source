@@ -25,8 +25,10 @@ pub enum Outcome {
     RebaseInProgress,
     /// The rebase stopped on conflicts, left in place for the agent to resolve.
     Conflict { files: Vec<String> },
-    /// The verification failed after the rebase; the rebased work is left in place.
+    /// The verification failed (or timed out) after the rebase; the rebased work is left in place.
     VerifyFailed { command: String, output: String },
+    /// The target branch moved outside tsrc during the integration (a push): nothing was changed; run it again.
+    TargetMoved { target: String },
 }
 
 impl Outcome {
@@ -51,6 +53,10 @@ impl fmt::Display for Outcome {
                  `git rebase --continue`, then run tsrc integrate again.",
                 files.join(", ")
             ),
+            Self::TargetMoved { target } => write!(
+                f,
+                "TARGET MOVED: {target} changed outside tsrc during the integration; run tsrc integrate again"
+            ),
             Self::VerifyFailed { command, output } => write!(
                 f,
                 "VERIFY FAILED after the rebase: `{command}`\n{output}\nFix it, commit, then run tsrc integrate again."
@@ -71,7 +77,18 @@ pub fn integrate(dir: &Path) -> Result<Outcome> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e).context("read tsrc.toml"),
     };
-    let config = tsrc_config::resolve(in_repo.as_deref(), &common)?.unwrap_or_default();
+    // The agent's checkout only names the target branch; what integrating into it requires (verification, merges) is
+    // read from the target itself, so an agent cannot weaken the checks its own work must pass.
+    let own = tsrc_config::resolve(in_repo.as_deref(), &common)?.unwrap_or_default();
+    let target_ref = format!("refs/heads/{}", own.integrate.target);
+    let at_target = Command::new("git")
+        .current_dir(&root)
+        .args(["show", &format!("{target_ref}:tsrc.toml")])
+        .stderr(std::process::Stdio::null())
+        .output()?;
+    let at_target = at_target.status.success().then(|| String::from_utf8_lossy(&at_target.stdout).into_owned());
+    let mut config = tsrc_config::resolve(at_target.as_deref(), &common)?.unwrap_or_default();
+    config.integrate.target = own.integrate.target;
 
     let lock_file = File::create(common.join("tsrc-integrate.lock"))?;
     let _lock = Flock::lock(lock_file, FlockArg::LockExclusive).map_err(|(_, e)| e).context("take the lock")?;
@@ -112,6 +129,7 @@ fn log_line(root: &Path, head: &str, outcome: &Outcome) -> String {
             format!(r#""outcome":"conflict","files":[{}]"#, files.join(","))
         }
         Outcome::VerifyFailed { command, .. } => format!(r#""outcome":"verify_failed","command":{}"#, json(command)),
+        Outcome::TargetMoved { target } => format!(r#""outcome":"target_moved","target":{}"#, json(target)),
     };
     format!("{{\"time\":{time},\"checkout\":{},\"head\":{},{detail}}}\n", json(&root.display().to_string()), json(head))
 }
@@ -171,17 +189,57 @@ fn integrate_locked(root: &Path, common: &Path, config: &Config) -> Result<Outco
     if head == before {
         return Ok(Outcome::UpToDate);
     }
-    if let Some(command) = &config.verify.command {
-        let out = Command::new("sh").arg("-c").arg(command).current_dir(&root).output()?;
-        if !out.status.success() {
-            let mut output = String::from_utf8_lossy(&out.stdout).into_owned();
-            output.push_str(&String::from_utf8_lossy(&out.stderr));
-            return Ok(Outcome::VerifyFailed { command: command.clone(), output: tail(&output, 40) });
-        }
+    if let Some(command) = &config.verify.command
+        && let Some(output) = verify(&root, command, config.verify.timeout()?)?
+    {
+        return Ok(Outcome::VerifyFailed { command: command.clone(), output: tail(&output, 40) });
     }
     // Compare and swap: under the lock nobody else moves the target, but a human pushing to it still could.
-    git(&root, &["update-ref", "-m", "tsrc integrate", &target_ref, &head, &before])?;
+    let moved = Command::new("git")
+        .current_dir(&root)
+        .args(["update-ref", "-m", "tsrc integrate", &target_ref, &head, &before])
+        .output()?;
+    if !moved.status.success() {
+        return Ok(Outcome::TargetMoved { target: target.to_owned() });
+    }
     Ok(Outcome::Integrated { target: target.to_owned(), commit: head })
+}
+
+/// Run the verification `command` in `root`, in its own process group, killed with everything it started after
+/// `timeout`. `None` when it passed, else its output.
+fn verify(root: &Path, command: &str, timeout: std::time::Duration) -> Result<Option<String>> {
+    use std::os::unix::process::CommandExt as _;
+    let mut log = tempfile::tempfile()?;
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .process_group(0)
+        .spawn()?;
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if start.elapsed() >= timeout {
+            let group = nix::unistd::Pid::from_raw(i32::try_from(child.id())?);
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            child.wait()?;
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let mut output = String::new();
+    std::io::Seek::rewind(&mut log)?;
+    std::io::Read::read_to_string(&mut log, &mut output)?;
+    Ok(match status {
+        Some(s) if s.success() => None,
+        Some(_) => Some(output),
+        None => Some(format!("{output}\ntimed out after {} s ([verify] timeout in tsrc.toml)", timeout.as_secs())),
+    })
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {

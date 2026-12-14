@@ -131,3 +131,36 @@ fn every_integration_is_logged() {
     assert!(log[1].contains(r#""outcome":"conflict","files":["code.txt"]"#), "{}", log[1]);
     assert_eq!(tsrc_integrate::read_log(&a, 1).unwrap(), log[1..]);
 }
+
+#[test]
+fn the_target_decides_the_verification() {
+    let (_t, main, a, _b) = setup("[verify]\ncommand = \"false\"\n");
+    // The agent weakens the verification in its own commit: the target's still applies.
+    commit(&a, "tsrc.toml", "[verify]\ncommand = \"true\"\n");
+    let before = git(&main, &["rev-parse", "main"]);
+    assert!(matches!(integrate(&a).unwrap(), Outcome::VerifyFailed { ref command, .. } if command == "false"));
+    assert_eq!(git(&main, &["rev-parse", "main"]), before);
+}
+
+#[test]
+fn a_hung_verification_times_out() {
+    let (_t, _main, a, _b) = setup("[verify]\ncommand = \"sleep 30\"\ntimeout = \"1s\"\n");
+    commit(&a, "code.txt", "two\n");
+    let start = std::time::Instant::now();
+    let r = integrate(&a).unwrap();
+    assert!(matches!(r, Outcome::VerifyFailed { ref output, .. } if output.contains("timed out")), "{r:?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(10), "the whole process group is killed");
+}
+
+#[test]
+fn a_target_moved_meanwhile_is_reported() {
+    // The verification stands in for someone pushing to main during the integration.
+    let (_t, main, a, b) = setup(
+        "[verify]\ncommand = \"git -C ../b commit -q --allow-empty -m push && git update-ref refs/heads/main $(git -C ../b rev-parse HEAD)\"\n",
+    );
+    let _ = b;
+    commit(&a, "code.txt", "two\n");
+    let r = integrate(&a).unwrap();
+    assert_eq!(r, Outcome::TargetMoved { target: "main".into() });
+    assert!(!git(&main, &["log", "--format=%s", "main"]).contains("code.txt"));
+}

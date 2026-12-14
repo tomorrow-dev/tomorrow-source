@@ -126,7 +126,8 @@ tsrc integrate    # exit 1 with instructions on a conflict or a failing verifica
 tsrc log -n 20    # what every integration did: one JSON line each, shared by every checkout
 ```
 
-`tsrc.toml`, at the root of the repository, tells `tsrc` what to do. For a repository that does not commit one,
+`tsrc.toml`, at the root of the repository, tells `tsrc` what to do. `tsrc integrate` reads `[verify]` and `[merge]`
+from the target branch, so an agent cannot weaken the checks its own work must pass. For a repository that does not commit one,
 `~/.config/tsrc/<repo>.toml` (`<repo>`: the last part of its `origin` URL) plays its part; `tsrc --config <file>` or
 `TSRC_CONFIG` overrides both.
 
@@ -136,6 +137,7 @@ target = "main"                     # the branch agents integrate into
 
 [verify]
 command = "cargo test -q"           # must pass after the rebase, or the agent gets the output
+timeout = "30m"                     # killed with everything it started after that (default)
 
 [merge]
 union = ["CHANGELOG.md"]            # keep both sides of a conflict; never for source code

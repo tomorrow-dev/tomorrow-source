@@ -32,13 +32,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
+use nix::fcntl::{FcntlArg, FdFlag, Flock, FlockArg, fcntl};
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, setns, unshare};
 use nix::unistd::{Gid, Uid, getgid, getuid};
 
 pub mod admission;
 mod state;
-pub use state::{State, check_name, is_name};
+pub use state::{State, Target, check_name, is_name};
 
 /// Where every workspace is mounted, inside its own mount namespace.
 pub const DEFAULT_WORK: &str = "/tmp/tsrc-work";
@@ -81,6 +82,8 @@ fn with_stores(mut cmd: Command) -> Command {
     if std::env::var_os("TSRC_KEEP_RUSTC_WRAPPER").is_none() {
         cmd.env("RUSTC_WRAPPER", "").env("CARGO_BUILD_RUSTC_WRAPPER", "");
     }
+    // tsrc's own re-execution markers: a `tsrc` the agent runs must apply its limits and admission again.
+    cmd.env_remove("TSRC_SCOPED").env_remove("TSRC_ADMITTED");
     cmd
 }
 
@@ -100,7 +103,10 @@ impl Layer {
     /// If the text has no `=`, or the directory is empty or not relative.
     pub fn parse(text: &str) -> Result<Self> {
         let (dir, base) = text.split_once('=').with_context(|| format!("layer `{text}`: expected dir=base"))?;
-        ensure!(!dir.is_empty() && Path::new(dir).is_relative(), "layer `{text}`: dir must be relative");
+        ensure!(
+            !dir.is_empty() && Path::new(dir).components().all(|c| matches!(c, std::path::Component::Normal(_))),
+            "layer `{text}`: dir must be a relative path inside the workspace, without `.` or `..`"
+        );
         Ok(Self { dir: dir.into(), base: base.into() })
     }
 
@@ -134,7 +140,8 @@ impl Workspace {
     /// If Git fails, or a file cannot be written.
     pub fn create(repo: &Path, rev: &str, snapshot: &Path, dir: &Path, work: &Path) -> Result<Self> {
         let repo = fs::canonicalize(repo).with_context(|| format!("repository {}", repo.display()))?;
-        let sha = git(&repo, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
+        let sha = resolve(&repo, rev)?;
+        ensure!(!dir.exists(), "{} already exists", dir.display());
         if snapshot.exists() {
             // Marks the snapshot as just used, so that `State::gc` keeps it while this workspace is being made.
             let _ = File::open(snapshot).and_then(|f| f.set_modified(std::time::SystemTime::now()));
@@ -142,17 +149,13 @@ impl Workspace {
             extract_snapshot(&repo, &sha, snapshot)?;
         }
         let snapshot = fs::canonicalize(snapshot)?;
-        ensure!(!dir.exists(), "{} already exists", dir.display());
         let name = dir.file_name().context("workspace directory has no name")?;
         let parent = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
         let dir = fs::canonicalize(parent)?.join(name);
         // Built aside, then renamed: an interrupted creation never leaves a half workspace at `dir`. Files inside
-        // already name the final path.
-        let mut tmp_name = OsString::from(".");
-        tmp_name.push(name);
-        tmp_name.push(format!(".tmp-{}", std::process::id()));
-        let tmp = dir.with_file_name(tmp_name);
+        // already name the final path. The name carries the pid, for `State::gc`, and a random part, for threads.
+        let tmp = scratch_dir(&dir.with_file_name(format!(".{}", name.to_string_lossy())))?;
         for d in ["u", "w", "git"] {
             fs::create_dir_all(tmp.join(d))?;
         }
@@ -206,6 +209,41 @@ impl Workspace {
         }
     }
 
+    /// Whether a [`Workspace::switch_to_fuse`] was interrupted: the upper layer is half converted, and neither backend
+    /// shows it right until the switch is run again.
+    fn switching(&self) -> bool {
+        fs::read_to_string(self.dir.join("backend")).is_ok_and(|b| b.trim() == "switching")
+    }
+
+    /// Take the workspace's lock, shared: what mounts the workspace (`run`, `hold`) keeps it while the mount lives, so
+    /// nothing changes the workspace underneath.
+    ///
+    /// # Errors
+    /// If the workspace is being changed (`destroy`, `switch`, `refresh`).
+    fn lock_shared(&self) -> Result<Flock<File>> {
+        let file = File::create(self.dir.join("lock"))?;
+        Flock::lock(file, FlockArg::LockSharedNonblock).map_err(|_| {
+            anyhow::anyhow!("workspace {} is being changed (destroy, switch or refresh)", self.dir.display())
+        })
+    }
+
+    /// Take the workspace's lock, exclusive: for what changes the workspace underneath its mounts.
+    ///
+    /// # Errors
+    /// If a `run`, `hold` or `exec` uses the workspace.
+    fn lock_exclusive(&self) -> Result<Flock<File>> {
+        let file = File::create(self.dir.join("lock"))?;
+        Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| {
+            anyhow::anyhow!("workspace {} is in use (a run, hold or exec): stop it first", self.dir.display())
+        })
+    }
+
+    /// Whether something has the workspace mounted.
+    #[must_use]
+    pub fn in_use(&self) -> bool {
+        File::open(self.dir.join("lock")).is_ok_and(|f| Flock::lock(f, FlockArg::LockExclusiveNonblock).is_err())
+    }
+
     /// Mount the workspace and its layers in new namespaces and run `cmd` as the real user in the workspace root.
     ///
     /// With overlayfs the current process is replaced by `cmd` and this only returns on error. With FUSE, `cmd` runs
@@ -233,11 +271,13 @@ impl Workspace {
     ) -> Result<i32> {
         let (program, args) = cmd.split_first().context("no command to run")?;
         let (uid, gid) = (getuid(), getgid());
-        let fuse = self.mount(layers, fuse_binary)?;
-        let Some(mut fuse) = fuse else {
+        let (fuse, lock) = self.mount(layers, fuse_binary)?;
+        let Some(fuse) = fuse else {
             // Back to the real user, in a nested user namespace: files are created with the user's own ids.
             unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
             map_ids(ROOT, (uid, gid))?;
+            // The command replaces this process: it inherits the workspace's lock, which lives as long as it does.
+            fcntl(&*lock, FcntlArg::F_SETFD(FdFlag::empty())).context("keep the workspace lock across exec")?;
             let err = with_stores(Command::new(program)).envs(env.iter().cloned()).args(args).exec();
             return Err(err).with_context(|| format!("exec {}", program.as_ref().display()));
         };
@@ -255,7 +295,8 @@ impl Workspace {
         }
         umount2(&self.work, MntFlags::MNT_DETACH)?;
         fuse.wait()?;
-        Ok(status.code().unwrap_or(128))
+        drop(lock);
+        Ok(exit_code(status))
     }
 
     /// Move the workspace from overlayfs to FUSE, keeping its changes. Unprivileged overlayfs cannot rename a
@@ -266,11 +307,16 @@ impl Workspace {
     /// # Errors
     /// If the upper layer cannot be converted.
     pub fn switch_to_fuse(&self) -> Result<()> {
+        self.check()?;
         if self.backend() == Backend::Fuse {
             return Ok(());
         }
+        let _lock = self.lock_exclusive()?;
         let (uid, gid) = (getuid(), getgid());
         let lower = self.lower()?;
+        // Marked first: a crash halfway leaves a workspace that refuses to mount until the switch runs again. The
+        // conversion is idempotent.
+        fs::write(self.dir.join("backend"), "switching\n")?;
         // Whiteouts and opaque markers belong to the namespace's root: convert them as that root.
         unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
         map_ids((uid, gid), ROOT)?;
@@ -280,9 +326,16 @@ impl Workspace {
     }
 
     /// Enter new user and mount namespaces as root and mount the workspace and its layers, at `self.work`.
-    fn mount(&self, layers: &[Layer], fuse_binary: &Path) -> Result<Option<Child>> {
+    fn mount(&self, layers: &[Layer], fuse_binary: &Path) -> Result<(Option<FuseServer>, Flock<File>)> {
+        self.check()?;
+        ensure!(!self.switching(), "an interrupted `tsrc ws switch`: run it again before using the workspace");
+        let lock = self.lock_shared()?;
         let (uid, gid) = (getuid(), getgid());
         let lower = self.lower()?;
+        for l in layers {
+            // The modification time of a warm build records its last use, for `gc`.
+            let _ = File::open(&l.base).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        }
         let mut record = String::new();
         for l in layers {
             writeln!(record, "{}={}", l.dir.display(), l.base.display())?;
@@ -299,7 +352,8 @@ impl Workspace {
                 overlay(&lower, &self.dir.join("u"), &self.dir.join("w"), &self.work)?;
                 None
             }
-            Backend::Fuse => Some(mount_fuse(fuse_binary, &lower, &self.dir.join("u"), &self.work)?),
+            // Stopped if anything below fails: a server must never outlive the mount it serves.
+            Backend::Fuse => Some(FuseServer(mount_fuse(fuse_binary, &lower, &self.dir.join("u"), &self.work)?)),
         };
         for l in layers {
             let target = self.work.join(&l.dir);
@@ -309,7 +363,7 @@ impl Workspace {
             overlay(&l.base, &state.join("u"), &state.join("w"), &target)?;
         }
         std::env::set_current_dir(&self.work)?;
-        Ok(fuse)
+        Ok((fuse, lock))
     }
 
     /// Mount the workspace and keep it mounted until this process is killed, for processes outside it: the host sees
@@ -324,7 +378,7 @@ impl Workspace {
         fuse_binary: &Path,
         ready: impl FnOnce(u32),
     ) -> Result<std::convert::Infallible> {
-        let _fuse = self.mount(layers, fuse_binary)?;
+        let _mounted = self.mount(layers, fuse_binary)?;
         std::env::set_current_dir("/")?;
         ready(std::process::id());
         loop {
@@ -339,6 +393,9 @@ impl Workspace {
     /// # Errors
     /// If Git fails or the workspace metadata cannot be updated.
     pub fn refresh(&self, repo: &Path, rev: &str, snapshot: &Path) -> Result<Refresh> {
+        self.check()?;
+        // A mounted workspace keeps its old base until remounted while its index would move: refused instead.
+        let _lock = self.lock_exclusive()?;
         let repo = fs::canonicalize(repo)?;
         let gitdir = self.dir.join("git");
         let old = self.base()?;
@@ -419,6 +476,7 @@ impl Workspace {
     /// If the directory is not a workspace or cannot be deleted.
     pub fn destroy(self) -> Result<()> {
         self.check()?;
+        let _lock = self.lock_exclusive()?;
         let (uid, gid) = (getuid(), getgid());
         unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
         map_ids((uid, gid), ROOT)?;
@@ -849,7 +907,8 @@ pub fn warm(
         File::open(&out)?.set_modified(std::time::SystemTime::now())?;
         return Ok(out);
     }
-    let seed = cache.join(format!(".seed-{}-{key}", std::process::id()));
+    // Unique per thread too: `.seed-<pid>-<key>-<n>`, the pid for `gc`.
+    let seed = cache.join(format!(".seed-{}-{key}-{}", std::process::id(), unique()));
     Workspace::create(&repo, &sha, snapshot, &seed, Path::new(DEFAULT_WORK))?;
     // `[env]` of a warm build: `${ws}` is `warm` and `${ws_index}` is 0, never a workspace's.
     fs::write(seed.join("name"), "warm\n")?;
@@ -877,13 +936,14 @@ pub fn warm(
 }
 
 /// Clean a warm-build cache after crashes and over time: remove the throwaway workspaces of warm builds whose
-/// process is gone, and keep only the `keep` most recently used warm builds. Returns what was removed.
+/// process is gone, and keep only the `keep` most recently used warm builds, plus those in `in_use` (mounted under a
+/// live workspace). Returns what was removed.
 ///
 /// Runs in a user namespace where the real user is root, like [`Workspace::destroy`].
 ///
 /// # Errors
 /// If the cache cannot be read or an entry cannot be removed.
-pub fn gc(cache: &Path, keep: usize) -> Result<Vec<PathBuf>> {
+pub fn gc(cache: &Path, keep: usize, in_use: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let (uid, gid) = (getuid(), getgid());
     unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
     map_ids((uid, gid), ROOT)?;
@@ -899,7 +959,10 @@ pub fn gc(cache: &Path, keep: usize) -> Result<Vec<PathBuf>> {
                 removed.push(entry.path());
             }
         } else if entry.file_type()?.is_dir() {
-            warm.push((entry.metadata()?.modified()?, entry.path()));
+            let path = entry.path();
+            if !in_use.iter().any(|u| fs::canonicalize(u).is_ok_and(|u| u == path)) {
+                warm.push((entry.metadata()?.modified()?, path));
+            }
         }
     }
     warm.sort_by_key(|w| std::cmp::Reverse(w.0));
@@ -1025,7 +1088,34 @@ fn mount_fuse(binary: &Path, lower: &Path, upper: &Path, target: &Path) -> Resul
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     child.kill()?;
+    child.wait()?;
     bail!("{} did not mount {} within 5 s", binary.display(), target.display())
+}
+
+/// A running FUSE server: stopped and reaped when dropped, so no error path leaves one behind.
+struct FuseServer(Child);
+
+impl FuseServer {
+    /// Wait for the server to exit, once its mount is gone.
+    fn wait(mut self) -> Result<()> {
+        self.0.wait()?;
+        Ok(())
+    }
+}
+
+impl Drop for FuseServer {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// The exit code of a command as a shell reports it: its own code, or 128 + the signal that killed it.
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(128)
 }
 
 /// Map `outside` (ids in the parent namespace) to `inside`, after an `unshare(CLONE_NEWUSER)`.
@@ -1055,8 +1145,8 @@ fn overlay(lower: &Path, upper: &Path, workdir: &Path, target: &Path) -> Result<
 /// Write the tree of commit `sha` to `snapshot`, exactly as a checkout would: from a temporary index with
 /// `checkout-index`, so `export-ignore` and `export-subst` (which `git archive` applies) change nothing.
 fn extract_snapshot(repo: &Path, sha: &str, snapshot: &Path) -> Result<()> {
-    let tmp = snapshot.with_extension(format!("tmp-{}", std::process::id()));
-    fs::create_dir_all(&tmp)?;
+    fs::create_dir_all(snapshot.parent().context("snapshot path")?)?;
+    let tmp = scratch_dir(snapshot)?;
     // Inside the directory being built, removed before it becomes the snapshot: a crash leaves nothing beside it.
     let index = tmp.join(".tsrc-index");
     let checkout = |args: &[&str]| {
@@ -1078,6 +1168,21 @@ fn extract_snapshot(repo: &Path, sha: &str, snapshot: &Path) -> Result<()> {
         ensure!(snapshot.is_dir(), "snapshot {} could not be created", snapshot.display());
     }
     Ok(())
+}
+
+/// A number no other call in this process gets, for names that threads of one process must not share.
+fn unique() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A new directory next to `path`, named `<path>.tmp-<pid>-<random>`: unique across processes and threads, and its
+/// pid tells `State::gc` whether its maker is still alive.
+fn scratch_dir(path: &Path) -> Result<PathBuf> {
+    let parent = path.parent().context("no parent directory")?;
+    let name = path.file_name().context("no file name")?.to_string_lossy();
+    let dir = tempfile::Builder::new().prefix(&format!("{name}.tmp-{}-", std::process::id())).tempdir_in(parent)?;
+    Ok(dir.keep())
 }
 
 fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -1111,6 +1216,9 @@ mod tests {
         for var in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
             assert!(env.contains(&(OsStr::new(var), Some(OsStr::new("")))), "{var} not emptied");
         }
+        for var in ["TSRC_SCOPED", "TSRC_ADMITTED"] {
+            assert!(env.contains(&(OsStr::new(var), None)), "{var} reaches the agent's command");
+        }
     }
 
     #[test]
@@ -1126,6 +1234,9 @@ mod tests {
         assert!(Layer::parse("target").is_err());
         assert!(Layer::parse("/abs=/x").is_err());
         assert!(Layer::parse("=/x").is_err());
+        assert!(Layer::parse("../x=/x").is_err());
+        assert!(Layer::parse("a/../../x=/x").is_err());
+        assert!(Layer::parse("./x=/x").is_err());
     }
 
     #[test]
