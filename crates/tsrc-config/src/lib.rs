@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 /// `tsrc.toml`, at the root of the repository.
@@ -104,6 +104,35 @@ fn default_target() -> String {
 pub struct Verify {
     /// Shell command run at the repository root after the rebase; integration requires it to succeed.
     pub command: Option<String>,
+    /// How long the command may run, as `90s`, `30m` or `2h`; default `30m`. It runs under the integration lock, so a
+    /// hung test would otherwise stop every agent.
+    pub timeout: Option<String>,
+}
+
+impl Verify {
+    /// The timeout.
+    ///
+    /// # Errors
+    /// If `timeout` is not a duration.
+    pub fn timeout(&self) -> Result<std::time::Duration> {
+        self.timeout.as_deref().map_or(Ok(std::time::Duration::from_secs(30 * 60)), parse_duration)
+    }
+}
+
+/// A duration: a number of seconds, or with an `s`, `m` or `h` suffix.
+///
+/// # Errors
+/// If the text is not a duration.
+pub fn parse_duration(text: &str) -> Result<std::time::Duration> {
+    let t = text.trim();
+    let (num, unit) = match t.chars().last() {
+        Some('s') => (&t[..t.len() - 1], 1),
+        Some('m') => (&t[..t.len() - 1], 60),
+        Some('h') => (&t[..t.len() - 1], 3600),
+        _ => (t, 1),
+    };
+    let n: u64 = num.trim().parse().with_context(|| format!("`{text}` is not a duration such as 90s, 30m or 2h"))?;
+    Ok(std::time::Duration::from_secs(n * unit))
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
@@ -126,7 +155,13 @@ impl Config {
     /// # Errors
     /// If the text is not valid TOML or has unknown keys.
     pub fn parse(text: &str) -> Result<Self> {
-        Ok(toml::from_str(text)?)
+        let config: Self = toml::from_str(text)?;
+        for l in &config.build.layer {
+            let ok = !l.dir.is_empty()
+                && Path::new(&l.dir).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+            ensure!(ok, "[[build.layer]] dir `{}`: a relative path inside the repository, without `.` or `..`", l.dir);
+        }
+        Ok(config)
     }
 
     /// The `[env]` variables of workspace `ws`, whose index is `index`: `${ws}` becomes the name and `${ws_index}` the
@@ -305,6 +340,7 @@ mod tests {
         assert_eq!(Config::parse("").unwrap(), Config::default());
         assert_eq!(Config::default().integrate.target, "main");
         assert!(Config::parse("[verify]\ncmd = \"x\"\n").is_err());
+        assert!(Config::parse("[[build.layer]]\ndir = \"../out\"\nwarm = \"x\"\n").is_err());
     }
 
     #[test]
@@ -353,6 +389,11 @@ mod tests {
         assert!(!a.is_heavy("ls"));
         assert_eq!(Admission::default().min_available_bytes().unwrap(), 4 << 30);
         assert_eq!(parse_size("1024").unwrap(), 1024);
+        assert_eq!(parse_duration("90s").unwrap().as_secs(), 90);
+        assert_eq!(parse_duration("30m").unwrap().as_secs(), 1800);
+        assert_eq!(parse_duration("2h").unwrap().as_secs(), 7200);
+        assert!(parse_duration("soon").is_err());
+        assert_eq!(Verify::default().timeout().unwrap().as_secs(), 1800);
         assert!(parse_size("4X").is_err());
     }
 

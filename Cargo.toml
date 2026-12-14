@@ -20,7 +20,7 @@ toml = "1"
 xattr = "1"
 tsrc-config = { path = "crates/tsrc-config" }
 tsrc-integrate = { path = "crates/tsrc-integrate" }
-nix = { version = "0.30", features = ["fs", "mount", "sched", "user"] }
+nix = { version = "0.30", features = ["fs", "mount", "sched", "signal", "user"] }
 tsrc-ws = { path = "crates/tsrc-ws" }
 
 [workspace.lints.rust]

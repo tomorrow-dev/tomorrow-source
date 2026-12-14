@@ -81,6 +81,19 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- A workspace in use (`run`, `hold`, `exec`) cannot be destroyed, switched or refreshed underneath: mounts take a
+  shared lock, changes an exclusive one. An interrupted `switch` is detected and must be run again.
+- Two `create --branch` at once cannot attach the same branch; `State::create` checks and attaches under the state
+  root's lock, and a failed creation leaves nothing behind.
+- `gc` keeps warm builds mounted under a live workspace, works in a repository without a state root, and no longer
+  mistakes a holder writing its pid for a dead one.
+- Temporary directories are unique per thread, not only per process; FUSE servers are stopped on every error path.
+- `TSRC_SCOPED` and `TSRC_ADMITTED` no longer reach agents' commands, where they disabled nested limits and admission.
+- Admission never waits for more than half the machine's memory.
+- `tsrc integrate` reads `[verify]` and `[merge]` from the target branch, so an agent cannot weaken its own checks;
+  the verification has a timeout (`[verify] timeout`, default 30 minutes) and kills its whole process group; a
+  target moved by a push during the integration is reported (`TARGET MOVED`) instead of a Git error.
+- Build layer directories with `.` or `..` are refused.
 - Snapshots are the commit's tree (`checkout-index`), not `git archive`'s export: files marked `export-ignore` or
   `export-subst` are no longer missing or rewritten, so agents no longer start on a dirty tree.
 - `tsrc ws refresh` reads paths NUL-separated: overlaps on non-ASCII paths are found and their index entries stay

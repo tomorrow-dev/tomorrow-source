@@ -8,7 +8,7 @@
 //! ```
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -16,6 +16,15 @@ use anyhow::{Context, Result, bail, ensure};
 use nix::fcntl::{Flock, FlockArg};
 
 use crate::Workspace;
+
+/// Where `State::create` puts a workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Under the state root, by name.
+    Name(String),
+    /// At this path.
+    Path(PathBuf),
+}
 
 /// The state root of one repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,19 +111,28 @@ impl State {
         Ok(names)
     }
 
-    /// The pid of the live holder of workspace `name`, if any. The holder keeps an exclusive `flock` on its file,
-    /// which the kernel releases when it dies: a file that can be locked belongs to a dead holder.
+    /// Whether a live process holds workspace `name`. The holder keeps an exclusive `flock` on its file, which the
+    /// kernel releases when it dies.
+    #[must_use]
+    pub fn is_held(&self, name: &str) -> bool {
+        File::open(self.holder_file(name)).is_ok_and(|file| Flock::lock(file, FlockArg::LockSharedNonblock).is_err())
+    }
+
+    /// The pid of the live holder of workspace `name`, if any. A holder writes its pid just after taking its lock:
+    /// this waits a moment for it rather than report a live holder as gone.
     #[must_use]
     pub fn holder(&self, name: &str) -> Option<u32> {
-        let file = File::open(self.holder_file(name)).ok()?;
-        match Flock::lock(file, FlockArg::LockSharedNonblock) {
-            Ok(_) => None,
-            Err((mut file, _)) => {
-                let mut text = String::new();
-                file.read_to_string(&mut text).ok()?;
-                text.trim().parse().ok()
+        for _ in 0..100 {
+            if !self.is_held(name) {
+                return None;
             }
+            let text = fs::read_to_string(self.holder_file(name)).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse() {
+                return Some(pid);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        None
     }
 
     /// Record the calling process as the holder of workspace `name`, for as long as it keeps the returned lock.
@@ -126,7 +144,7 @@ impl State {
         fs::create_dir_all(path.parent().context("holder file")?)?;
         let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
         let Ok(mut lock) = Flock::lock(file, FlockArg::LockExclusiveNonblock) else {
-            bail!("workspace {name} is already held by process {}", self.holder(name).unwrap_or(0));
+            bail!("workspace {name} is already held");
         };
         lock.set_len(0)?;
         writeln!(lock, "{}", std::process::id())?;
@@ -138,8 +156,8 @@ impl State {
     /// # Errors
     /// If the workspace is held, or the file exists but cannot be removed.
     pub fn forget_holder(&self, name: &str) -> Result<()> {
-        if let Some(pid) = self.holder(name) {
-            bail!("workspace {name} is held by process {pid}: stop it first");
+        if self.is_held(name) {
+            bail!("workspace {name} is held: stop its holder first");
         }
         match fs::remove_file(self.holder_file(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
@@ -177,9 +195,11 @@ impl State {
     /// # Errors
     /// If the workspace does not exist or the index cannot be written.
     pub fn allocate_index(&self, name: &str) -> Result<u32> {
-        fs::create_dir_all(&self.root)?;
-        let lock = File::create(self.root.join("index.lock"))?;
-        let _lock = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e).context("lock the indexes")?;
+        let _lock = self.lock()?;
+        self.allocate_index_locked(name)
+    }
+
+    fn allocate_index_locked(&self, name: &str) -> Result<u32> {
         let mut used = Vec::new();
         for other in self.names()? {
             if other != name
@@ -199,9 +219,11 @@ impl State {
     /// # Errors
     /// If the list cannot be written.
     pub fn register_path(&self, dir: &Path) -> Result<()> {
-        fs::create_dir_all(&self.root)?;
-        let lock = File::create(self.root.join("index.lock"))?;
-        let _lock = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e).context("lock the state root")?;
+        let _lock = self.lock()?;
+        self.register_path_locked(dir)
+    }
+
+    fn register_path_locked(&self, dir: &Path) -> Result<()> {
         let mut list = OpenOptions::new().create(true).append(true).open(self.root.join("paths"))?;
         writeln!(list, "{}", fs::canonicalize(dir)?.display())?;
         Ok(())
@@ -214,8 +236,7 @@ impl State {
     /// # Errors
     /// If the state root cannot be read or an entry cannot be removed.
     pub fn gc(&self) -> Result<Vec<PathBuf>> {
-        let lock = File::create(self.root.join("index.lock"))?;
-        let _lock = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e).context("lock the state root")?;
+        let _lock = self.lock()?;
         let mut removed = Vec::new();
         let mut used = Vec::new();
         for name in self.names()? {
@@ -263,12 +284,81 @@ impl State {
         }
         for entry in read_dir(&self.root.join("holders"))? {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if self.holder(&name).is_none() {
+            if !self.is_held(&name) {
                 fs::remove_file(entry.path())?;
                 removed.push(entry.path());
             }
         }
         Ok(removed)
+    }
+
+    /// Create a workspace: named, under this state root, or at a path. On `rev` (default `HEAD`, or `branch` when that
+    /// branch exists), over the snapshot of that commit (default: under this state root), checked out on `branch` if
+    /// given. Under the state root's lock, so two creations cannot take the same branch or index. A named workspace
+    /// gets its index (`${ws_index}`); one made by path over a snapshot of this root is recorded, so [`State::gc`]
+    /// keeps its snapshot.
+    ///
+    /// # Errors
+    /// If the branch is checked out elsewhere or exists at another commit, the target exists, or Git fails.
+    pub fn create(
+        &self,
+        target: &Target,
+        rev: Option<&str>,
+        branch: Option<&str>,
+        snapshot: Option<&Path>,
+        work: &Path,
+    ) -> Result<Workspace> {
+        let _lock = self.lock()?;
+        let dir = match target {
+            Target::Name(name) => self.workspace_dir(name)?,
+            Target::Path(path) => path.clone(),
+        };
+        let rev = match branch {
+            Some(b) => {
+                if let Some(user) = self.branch_user(b)? {
+                    bail!("branch {b} is already checked out in {user}");
+                }
+                match crate::resolve(&self.repo, &format!("refs/heads/{b}")) {
+                    Ok(tip) => {
+                        if let Some(r) = rev {
+                            let asked = crate::resolve(&self.repo, r)?;
+                            ensure!(
+                                asked == tip,
+                                "branch {b} exists at {tip}, not at {r}: drop the revision to resume it"
+                            );
+                        }
+                        tip
+                    }
+                    Err(_) => rev.unwrap_or("HEAD").to_owned(),
+                }
+            }
+            None => rev.unwrap_or("HEAD").to_owned(),
+        };
+        let sha = crate::resolve(&self.repo, &rev)?;
+        let snapshot = snapshot.map_or_else(|| self.snapshot_dir(&sha), Path::to_path_buf);
+        let ws = Workspace::create(&self.repo, &sha, &snapshot, &dir, work)?;
+        let finish = || -> Result<()> {
+            if let Some(b) = branch {
+                ws.attach_branch(b)?;
+            }
+            match target {
+                Target::Name(name) => drop(self.allocate_index_locked(name)?),
+                Target::Path(_) => self.register_path_locked(&ws.dir)?,
+            }
+            Ok(())
+        };
+        if let Err(e) = finish() {
+            let _ = fs::remove_dir_all(&ws.dir);
+            return Err(e);
+        }
+        Ok(ws)
+    }
+
+    /// Take the state root's lock: creations, index allocation and `gc` run one at a time.
+    fn lock(&self) -> Result<Flock<File>> {
+        fs::create_dir_all(&self.root)?;
+        let file = File::create(self.root.join("state.lock"))?;
+        Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, e)| e).context("lock the state root")
     }
 
     fn holder_file(&self, name: &str) -> PathBuf {
@@ -291,6 +381,8 @@ fn read_dir(dir: &Path) -> Result<Vec<fs::DirEntry>> {
 
 /// Whether the process whose pid is `pid` (as text) is gone.
 fn dead(pid: &str) -> bool {
+    // `<pid>` or `<pid>-<random>`.
+    let pid = pid.split('-').next().unwrap_or_default();
     pid.parse::<u32>().is_ok_and(|p| !Path::new(&format!("/proc/{p}")).exists())
 }
 

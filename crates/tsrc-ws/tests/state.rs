@@ -145,3 +145,56 @@ fn gc_keeps_what_workspaces_use() {
     fs::remove_dir_all(&by_path.dir).unwrap();
     assert_eq!(state.gc().unwrap(), [by_path_snapshot]);
 }
+
+#[test]
+fn concurrent_creations_cannot_share_a_branch() {
+    let (_t, _src, state) = setup();
+    let results: Vec<_> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                let state = &state;
+                s.spawn(move || {
+                    state.create(&tsrc_ws::Target::Name(format!("w{i}")), None, Some("feat"), None, Path::new("/x"))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "exactly one workspace gets the branch");
+    for r in results.iter().filter_map(|r| r.as_ref().err()) {
+        assert!(r.to_string().contains("already checked out"), "{r}");
+    }
+    assert_eq!(state.names().unwrap().len(), 1, "the losers leave nothing behind");
+}
+
+#[test]
+fn a_workspace_in_use_is_not_changed_underneath() {
+    let (_t, _src, state) = setup();
+    let ws = create(&state, "agent-1");
+    // What `run` and `hold` take while the workspace is mounted.
+    let lock =
+        nix::fcntl::Flock::lock(fs::File::create(ws.dir.join("lock")).unwrap(), nix::fcntl::FlockArg::LockShared)
+            .unwrap();
+    assert!(ws.in_use());
+    let err = ws.refresh(&state.repo, "HEAD", &state.snapshot_dir("x")).unwrap_err();
+    assert!(err.to_string().contains("in use"), "{err}");
+    let err = ws.clone().destroy().unwrap_err();
+    assert!(err.to_string().contains("in use"), "{err}");
+    drop(lock);
+    assert!(!ws.in_use());
+}
+
+#[test]
+fn an_interrupted_switch_blocks_mounting() {
+    let (_t, _src, state) = setup();
+    let ws = create(&state, "agent-1");
+    fs::write(ws.dir.join("backend"), "switching\n").unwrap();
+    let err = ws.run(&[], &["true"], Path::new("tsrc-fs")).unwrap_err();
+    assert!(err.to_string().contains("interrupted"), "{err}");
+}
+
+#[test]
+fn gc_works_before_anything_was_created() {
+    let (_t, _src, state) = setup();
+    assert_eq!(state.gc().unwrap(), Vec::<std::path::PathBuf>::new());
+}

@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
-use tsrc_ws::{DEFAULT_WORK, Layer, Refresh, State, Summary, Workspace, check_name, is_name};
+use tsrc_ws::{DEFAULT_WORK, Layer, Refresh, State, Summary, Target, Workspace, check_name, is_name};
 
 #[derive(Parser)]
 #[command(name = "tsrc", version, about = "Source control for fleets of coding agents")]
@@ -293,41 +293,10 @@ fn hold_detached() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn create(target: &str, rev: Option<String>, branch: Option<&str>, at: &At, snapshot: Option<PathBuf>) -> Result<()> {
+fn create(target: &str, rev: Option<&str>, branch: Option<&str>, at: &At, snapshot: Option<&Path>) -> Result<()> {
     let state = at.state()?;
-    let dir = if is_name(target) { state.workspace_dir(target)? } else { PathBuf::from(target) };
-    let rev = match branch {
-        Some(b) => {
-            if let Some(user) = state.branch_user(b)? {
-                bail!("branch {b} is already checked out in {user}");
-            }
-            match tsrc_ws::resolve(&state.repo, &format!("refs/heads/{b}")) {
-                Ok(tip) => {
-                    if let Some(r) = &rev {
-                        let asked = tsrc_ws::resolve(&state.repo, r)?;
-                        ensure!(asked == tip, "branch {b} exists at {tip}, not at {r}: drop the revision to resume it");
-                    }
-                    tip
-                }
-                Err(_) => rev.unwrap_or_else(|| "HEAD".into()),
-            }
-        }
-        None => rev.unwrap_or_else(|| "HEAD".into()),
-    };
-    let sha = tsrc_ws::resolve(&state.repo, &rev)?;
-    let snapshot = snapshot.unwrap_or_else(|| state.snapshot_dir(&sha));
-    let ws = Workspace::create(&state.repo, &sha, &snapshot, &dir, &work())?;
-    if let Some(b) = branch
-        && let Err(e) = ws.attach_branch(b)
-    {
-        let _ = Command::new(std::env::current_exe()?).args(["ws", "destroy"]).arg(&ws.dir).status();
-        return Err(e);
-    }
-    if is_name(target) {
-        state.allocate_index(target)?;
-    } else {
-        state.register_path(&ws.dir)?;
-    }
+    let target = if is_name(target) { Target::Name(target.to_owned()) } else { Target::Path(target.into()) };
+    let ws = state.create(&target, rev, branch, snapshot, &work())?;
     // Stat every file once inside the workspace, so `git status` starts from a clean, fast index.
     Command::new(std::env::current_exe()?)
         .args(["ws", "run"])
@@ -562,7 +531,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 fn ws_command(ws: Ws) -> Result<ExitCode> {
     match ws {
         Ws::Create { target, rev, branch, repo, snapshot } => {
-            create(&target, rev, branch.as_deref(), &At { repo }, snapshot)?;
+            create(&target, rev.as_deref(), branch.as_deref(), &At { repo }, snapshot.as_deref())?;
             Ok(ExitCode::SUCCESS)
         }
         Ws::Run { target, at, layers: extra, cpu, memory, cmd } => {
@@ -606,9 +575,19 @@ fn ws_command(ws: Ws) -> Result<ExitCode> {
         Ws::Gc { cache, at, keep } => {
             // Outside a repository, with only a cache to clean, there is no state root to clean.
             let state = if at.repo.is_none() && cache.is_some() { at.state().ok() } else { Some(at.state()?) };
+            let mut in_use = Vec::new();
+            if let Some(s) = &state {
+                // Warm builds mounted under a live workspace stay, however old.
+                for name in s.names()? {
+                    let ws = Workspace::open(s.workspace_dir(&name)?, work());
+                    if ws.in_use() {
+                        in_use.extend(ws.last_layers()?.into_iter().map(|l| l.base));
+                    }
+                }
+            }
             let mut removed = state.map(|s| s.gc()).transpose()?.unwrap_or_default();
             if let Some(cache) = cache {
-                removed.extend(tsrc_ws::gc(&cache, keep)?);
+                removed.extend(tsrc_ws::gc(&cache, keep, &in_use)?);
             }
             for p in removed {
                 println!("removed {}", p.display());
