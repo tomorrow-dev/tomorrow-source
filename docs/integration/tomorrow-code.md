@@ -35,7 +35,7 @@ run in its own process, outside that namespace. Measured on 2026-12-09:
   seen by `git status` inside, and a file written inside appears on the host, owned by the user.
 
 So the provider is: `create <name> --branch <b>` → `hold <name> --detach` (path = `/proc/<pid>/root/tmp/tsrc-work`)
-→ Bash tool through `tsrc ws exec <name>` → `integrate` → stop the holder → `destroy <name>`.
+→ Bash tool through `tsrc ws exec <name>` → `integrate` → `tsrc ws stop <name>` → `destroy <name>`.
 
 Named workspaces live in the repository's state root, `<git-common-dir>/tsrc/`
 ([ADR 0005](../adr/0005-per-repository-state-root.md)); explicit paths still work in every command. `hold`
@@ -55,7 +55,7 @@ Resources and isolation, so agent instructions carry none of it:
 
 On overlayfs, `mv dir` works (coreutils copies when `rename` returns `EXDEV`), and so does renaming a directory the
 agent created. `git mv dir` and a bare `rename(2)` on a directory that comes from the base fail with "Invalid
-cross-device link". When a command's output has that error: kill the holder, `tsrc ws switch <name>` (the workspace
+cross-device link". When a command's output has that error: `tsrc ws stop <name>`, `tsrc ws switch <name>` (the workspace
 moves to FUSE with its changes), `tsrc ws hold <name> --detach` again, and rerun the command. FUSE is slower, so switch only then; the FUSE backend is experimental.
 
 ## Startup probe
@@ -67,6 +67,9 @@ both cases.
 
 ## Before shipping
 
-1. A stable API: depend on the crates at a pinned tag, not on the CLI output.
+1. A stable API: depend on the crates at a pinned tag, not on the CLI output. Call `tsrc_ws::run_helper()` first in
+   `main` (ADR 0004); `State::create` makes a workspace as `tsrc ws create` does; errors are typed
+   (`tsrc_ws::Error`: `InUse`, `Held`, `BranchCheckedOut`, `NotAWorkspace`...), so a host matches variants, never
+   messages. Exit codes of the CLI: the command's own, 1 when the agent must act, 125 when tsrc fails.
 2. The preconditions of ADR 0003, point 7: large-project measurement (bench 0013, done at 2 agents), crash recovery
    (atomic create, `gc`, flock and compare-and-swap in integrate), base refresh (done).

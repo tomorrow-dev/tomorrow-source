@@ -73,6 +73,15 @@ All notable changes to this project are documented in this file. The format foll
   then `~/.config/tsrc/<repo>.toml`.
 ### Changed
 
+- The crates' API, before hosts pin it: typed errors (`tsrc_ws::Error`, `tsrc_config::Error`,
+  `tsrc_integrate::Error`); `#[non_exhaustive]` results and private fields with accessors; `run` and `exec` take the
+  `[env]` variables (no more `run_env`, `exec_env`); `Workspace::command` too; `State::create` makes a workspace as
+  the CLI does; `warm` runs through the helper instead of the `tsrc` binary; the configuration override is a
+  parameter, not an environment variable read by the libraries; `resolve_commit` and `gc_warm_cache` are named for
+  what they do; lock guards are newtypes; one JSON encoder (`serde_json`). `tsrc-ws` is split into modules.
+- The CLI returns 125 when tsrc itself fails (was 2), the command's code otherwise, 128 + N for a signal.
+- `tsrc ws warm [rev]` keeps warm builds and snapshots under the state root by default; `tsrc ws gc` cleans them.
+- `tsrc ws stop <name>` stops a holder.
 - `tsrc ws create <target> [rev] --repo <git-dir> --snapshot <dir>` replaces `tsrc ws create <repo> <rev> <snapshot>
   <dir>`, and `tsrc ws refresh <target> <rev>` takes the repository and snapshot from the workspace and the state
   root. `bench/ws.sh` keeps the prototype's arguments.

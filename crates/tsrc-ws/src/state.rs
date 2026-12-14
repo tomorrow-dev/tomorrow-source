@@ -12,13 +12,19 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::Context;
 use nix::fcntl::{Flock, FlockArg};
 
 use crate::Workspace;
+use crate::error::{Error, Result, bail};
+
+/// The lock of a workspace's holder, released when dropped or when the process dies.
+#[derive(Debug)]
+pub struct HolderLock(#[allow(dead_code, reason = "held for its lock")] Flock<File>);
 
 /// Where `State::create` puts a workspace.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Target {
     /// Under the state root, by name.
     Name(String),
@@ -30,12 +36,24 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     /// The repository's common git dir.
-    pub repo: PathBuf,
+    pub(crate) repo: PathBuf,
     /// `<repo>/tsrc`.
-    pub root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 impl State {
+    /// The repository's common git dir.
+    #[must_use]
+    pub fn repo(&self) -> &Path {
+        &self.repo
+    }
+
+    /// The state root, `<repo>/tsrc`.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The state root of the repository whose git dir (or common git dir) is `repo`.
     ///
     /// # Errors
@@ -60,7 +78,7 @@ impl State {
     /// # Errors
     /// If the workspace metadata cannot be read.
     pub fn of_workspace(ws: &Workspace) -> Result<Self> {
-        let repo = crate::read_line(&ws.dir.join("git/commondir"))?;
+        let repo = crate::git::read_line(&ws.dir.join("git/commondir"))?;
         Self::of(Path::new(&repo))
     }
 
@@ -71,6 +89,12 @@ impl State {
     pub fn workspace_dir(&self, name: &str) -> Result<PathBuf> {
         check_name(name)?;
         Ok(self.root.join("workspaces").join(name))
+    }
+
+    /// Where `tsrc ws warm` keeps the repository's warm builds by default.
+    #[must_use]
+    pub fn warm_dir(&self) -> PathBuf {
+        self.root.join("warm")
     }
 
     /// The snapshot of commit `sha`.
@@ -105,7 +129,7 @@ impl State {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("read {}", dir.display())),
+            Err(e) => return Err(anyhow::Error::from(e).context(format!("read {}", dir.display())).into()),
         }
         names.sort();
         Ok(names)
@@ -139,16 +163,16 @@ impl State {
     ///
     /// # Errors
     /// If another live process holds it, or the file cannot be written.
-    pub fn record_holder(&self, name: &str) -> Result<Flock<File>> {
+    pub fn record_holder(&self, name: &str) -> Result<HolderLock> {
         let path = self.holder_file(name);
         fs::create_dir_all(path.parent().context("holder file")?)?;
         let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
         let Ok(mut lock) = Flock::lock(file, FlockArg::LockExclusiveNonblock) else {
-            bail!("workspace {name} is already held");
+            return Err(Error::Held { name: name.to_owned() });
         };
         lock.set_len(0)?;
         writeln!(lock, "{}", std::process::id())?;
-        Ok(lock)
+        Ok(HolderLock(lock))
     }
 
     /// Remove the holder file of workspace `name`, unless a live holder has it.
@@ -157,7 +181,7 @@ impl State {
     /// If the workspace is held, or the file exists but cannot be removed.
     pub fn forget_holder(&self, name: &str) -> Result<()> {
         if self.is_held(name) {
-            bail!("workspace {name} is held: stop its holder first");
+            return Err(Error::Held { name: name.to_owned() });
         }
         match fs::remove_file(self.holder_file(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
@@ -177,7 +201,7 @@ impl State {
                 return Ok(Some(format!("workspace {name}")));
             }
         }
-        let list = crate::git(&self.repo, &["worktree", "list", "--porcelain"])?;
+        let list = crate::git::git(&self.repo, &["worktree", "list", "--porcelain"])?;
         let mut path = "";
         for line in list.lines() {
             if let Some(p) = line.strip_prefix("worktree ") {
@@ -316,16 +340,15 @@ impl State {
         let rev = match branch {
             Some(b) => {
                 if let Some(user) = self.branch_user(b)? {
-                    bail!("branch {b} is already checked out in {user}");
+                    return Err(Error::BranchCheckedOut { branch: b.to_owned(), by: user });
                 }
-                match crate::resolve(&self.repo, &format!("refs/heads/{b}")) {
+                match crate::resolve_commit(&self.repo, &format!("refs/heads/{b}")) {
                     Ok(tip) => {
                         if let Some(r) = rev {
-                            let asked = crate::resolve(&self.repo, r)?;
-                            ensure!(
-                                asked == tip,
-                                "branch {b} exists at {tip}, not at {r}: drop the revision to resume it"
-                            );
+                            let wanted = crate::resolve_commit(&self.repo, r)?;
+                            if wanted != tip {
+                                return Err(Error::BranchElsewhere { branch: b.to_owned(), at: tip, wanted });
+                            }
                         }
                         tip
                     }
@@ -334,7 +357,7 @@ impl State {
             }
             None => rev.unwrap_or("HEAD").to_owned(),
         };
-        let sha = crate::resolve(&self.repo, &rev)?;
+        let sha = crate::resolve_commit(&self.repo, &rev)?;
         let snapshot = snapshot.map_or_else(|| self.snapshot_dir(&sha), Path::to_path_buf);
         let ws = Workspace::create(&self.repo, &sha, &snapshot, &dir, work)?;
         let finish = || -> Result<()> {
@@ -358,7 +381,7 @@ impl State {
     fn lock(&self) -> Result<Flock<File>> {
         fs::create_dir_all(&self.root)?;
         let file = File::create(self.root.join("state.lock"))?;
-        Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, e)| e).context("lock the state root")
+        Ok(Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, e)| e).context("lock the state root")?)
     }
 
     fn holder_file(&self, name: &str) -> PathBuf {
@@ -375,7 +398,7 @@ fn read_dir(dir: &Path) -> Result<Vec<fs::DirEntry>> {
     match fs::read_dir(dir) {
         Ok(entries) => entries.collect::<std::io::Result<_>>().map_err(Into::into),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e).with_context(|| format!("read {}", dir.display())),
+        Err(e) => Err(anyhow::Error::from(e).context(format!("read {}", dir.display())).into()),
     }
 }
 
@@ -394,17 +417,7 @@ pub fn check_name(name: &str) -> Result<()> {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
     let rest_ok = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
-    ensure!(
-        first_ok && rest_ok && name.len() <= 64,
-        "`{name}` is not a workspace name: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit"
-    );
-    Ok(())
-}
-
-/// Whether a command-line argument names a workspace rather than giving its path: a path has a `/`.
-#[must_use]
-pub fn is_name(arg: &str) -> bool {
-    !arg.contains('/')
+    if first_ok && rest_ok && name.len() <= 64 { Ok(()) } else { Err(Error::InvalidName { name: name.to_owned() }) }
 }
 
 fn rev_parse(cmd: &mut Command, at: &Path) -> Result<PathBuf> {
@@ -428,9 +441,6 @@ mod tests {
         for bad in ["", "-a", ".a", "A", "a/b", "a b", &"a".repeat(65)] {
             assert!(check_name(bad).is_err(), "{bad}");
         }
-        assert!(is_name("agent-1"));
-        assert!(!is_name("./agent-1"));
-        assert!(!is_name("/tmp/agent-1"));
     }
 
     #[test]

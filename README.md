@@ -108,7 +108,7 @@ next to `tsrc`, or point `TSRC_FS` at it. The FUSE backend is experimental.
 # A path (./ws, /tmp/ws) works wherever a name does; --repo picks another repository than the current one.
 cd path/to/repo
 tsrc ws create  agent-1 --branch fix-login   # new branch on HEAD, or resumes fix-login; prints the directory
-LAYERS=$(tsrc ws warm .git main /tmp/snap-main /tmp/warm)   # warm builds from tsrc.toml, reused
+LAYERS=$(tsrc ws warm main)     # warm builds from tsrc.toml, in .git/tsrc/warm, reused while lockfiles stay
 tsrc ws run     agent-1 --layer "$LAYERS" --cpu 200% --memory 4G -- claude -p "…"   # at /tmp/tsrc-work
 tsrc ws refresh agent-1 main      # follow main if no file overlaps
 tsrc ws switch  agent-1           # move to FUSE, to rename a directory that comes from the base
@@ -119,12 +119,16 @@ tsrc ws exec    agent-1 -- cargo test   # inside the held workspace and its budg
 tsrc ws list                      # branch, commits ahead, changed files, holder, layers fresh or stale (--json)
 tsrc ws status  agent-1           # the same for one workspace, with its changed paths
 tsrc ws destroy agent-1           # refused while held
-tsrc ws gc      /tmp/warm --keep 4   # unused snapshots, dead holders, leftovers; least recently used warm builds
+tsrc ws stop    agent-1           # stop its holder
+tsrc ws gc      --keep 4          # unused snapshots, dead holders, leftovers; least recently used warm builds
 
 # In any checkout (workspace, Git worktree, clone): lock, rebase, verify, move main
 tsrc integrate    # exit 1 with instructions on a conflict or a failing verification
 tsrc log -n 20    # what every integration did: one JSON line each, shared by every checkout
 ```
+
+Exit codes: `ws run` and `ws exec` return their command's code (128 + N when signal N killed it); `integrate`
+and `refresh` return 1 when the agent must act; tsrc's own failures return 125.
 
 `tsrc.toml`, at the root of the repository, tells `tsrc` what to do. `tsrc integrate` reads `[verify]` and `[merge]`
 from the target branch, so an agent cannot weaken the checks its own work must pass. For a repository that does not commit one,

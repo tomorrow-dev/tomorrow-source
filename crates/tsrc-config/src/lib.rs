@@ -4,7 +4,26 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail, ensure};
+/// An error in a configuration: a file that cannot be read, or a value that is not valid.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The file cannot be read.
+    #[error("read {}: {source}", path.display())]
+    Read { path: PathBuf, source: std::io::Error },
+    /// The text is not a valid configuration: TOML syntax, an unknown key, an invalid value.
+    #[error("{origin}: {message}")]
+    Invalid { origin: String, message: String },
+    /// A value is not what its key expects.
+    #[error("`{text}` is not {expected}")]
+    Value { text: String, expected: &'static str },
+    /// An `[env]` value cannot be expanded.
+    #[error("[env] {key}: {message}")]
+    Template { key: String, message: String },
+}
+
+/// A result of `tsrc-config`.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 use serde::Deserialize;
 
 /// `tsrc.toml`, at the root of the repository.
@@ -77,8 +96,9 @@ pub fn parse_size(text: &str) -> Result<u64> {
         Some('T' | 't') => (&t[..t.len() - 1], 40),
         _ => (t, 0),
     };
-    let n: u64 = num.trim().parse().with_context(|| format!("`{text}` is not a size such as 512M or 4G"))?;
-    n.checked_mul(1 << shift).with_context(|| format!("`{text}` is too large"))
+    let value = || Error::Value { text: text.to_owned(), expected: "a size such as 512M or 4G" };
+    let n: u64 = num.trim().parse().map_err(|_| value())?;
+    n.checked_mul(1 << shift).ok_or_else(value)
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -131,7 +151,10 @@ pub fn parse_duration(text: &str) -> Result<std::time::Duration> {
         Some('h') => (&t[..t.len() - 1], 3600),
         _ => (t, 1),
     };
-    let n: u64 = num.trim().parse().with_context(|| format!("`{text}` is not a duration such as 90s, 30m or 2h"))?;
+    let n: u64 = num
+        .trim()
+        .parse()
+        .map_err(|_| Error::Value { text: text.to_owned(), expected: "a duration such as 90s, 30m or 2h" })?;
     Ok(std::time::Duration::from_secs(n * unit))
 }
 
@@ -155,11 +178,22 @@ impl Config {
     /// # Errors
     /// If the text is not valid TOML or has unknown keys.
     pub fn parse(text: &str) -> Result<Self> {
-        let config: Self = toml::from_str(text)?;
+        Self::parse_from(text, "tsrc.toml")
+    }
+
+    /// [`Config::parse`], naming the text's origin (a path) in errors.
+    fn parse_from(text: &str, origin: &str) -> Result<Self> {
+        let invalid = |message: String| Error::Invalid { origin: origin.to_owned(), message };
+        let config: Self = toml::from_str(text).map_err(|e| invalid(e.message().to_owned()))?;
         for l in &config.build.layer {
             let ok = !l.dir.is_empty()
                 && Path::new(&l.dir).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-            ensure!(ok, "[[build.layer]] dir `{}`: a relative path inside the repository, without `.` or `..`", l.dir);
+            if !ok {
+                return Err(invalid(format!(
+                    "[[build.layer]] dir `{}`: a relative path inside the repository, without `.` or `..`",
+                    l.dir
+                )));
+            }
         }
         Ok(config)
     }
@@ -177,16 +211,21 @@ impl Config {
                 let mut rest = v.as_str();
                 while let Some(i) = rest.find("${") {
                     out.push_str(&rest[..i]);
-                    let end = rest[i..].find('}').with_context(|| format!("[env] {k}: unclosed `${{`"))?;
+                    let template = |message: String| Error::Template { key: k.clone(), message };
+                    let end = rest[i..].find('}').ok_or_else(|| template("unclosed `${`".into()))?;
                     match &rest[i + 2..i + end] {
                         "ws" => out.push_str(ws),
                         "ws_index" => {
-                            let n = index.with_context(|| {
-                                format!("[env] {k}: ${{ws_index}} needs a named workspace (tsrc ws create <name>)")
+                            let n = index.ok_or_else(|| {
+                                template("${ws_index} needs a named workspace (tsrc ws create <name>)".into())
                             })?;
                             out.push_str(&n.to_string());
                         }
-                        other => bail!("[env] {k}: unknown template ${{{other}}}: only ${{ws}} and ${{ws_index}}"),
+                        other => {
+                            return Err(template(format!(
+                                "unknown template ${{{other}}}: only ${{ws}} and ${{ws_index}}"
+                            )));
+                        }
                     }
                     rest = &rest[i + end + 1..];
                 }
@@ -195,42 +234,28 @@ impl Config {
             })
             .collect()
     }
-
-    /// Load `tsrc.toml` from the repository root; defaults if there is none.
-    ///
-    /// # Errors
-    /// If the file exists but cannot be read or parsed.
-    pub fn load(root: &Path) -> Result<Self> {
-        let path = root.join("tsrc.toml");
-        match fs::read_to_string(&path) {
-            Ok(text) => Self::parse(&text).with_context(|| format!("{}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("{}", path.display())),
-        }
-    }
 }
 
-/// The configuration of the repository whose git dir is `repo`, from the first of: the file named by `TSRC_CONFIG`
-/// (`tsrc --config`), the repository's own `tsrc.toml` (`in_repo`, its text), the user's file for that repository
+/// The configuration of the repository whose git dir is `repo`, from the first of: `explicit` (`tsrc --config`,
+/// `TSRC_CONFIG`), the repository's own `tsrc.toml` (`in_repo`, its text), the user's file for that repository
 /// ([`user_file`]). `None` when there is none: callers then use their defaults (guessed build layers, `main`).
 ///
 /// # Errors
 /// If the chosen file cannot be read or does not parse.
-pub fn resolve(in_repo: Option<&str>, repo: &Path) -> Result<Option<Config>> {
-    let explicit = std::env::var_os("TSRC_CONFIG").filter(|v| !v.is_empty()).map(PathBuf::from);
-    resolve_from(explicit.as_deref(), in_repo, user_file(repo).as_deref())
+pub fn resolve(explicit: Option<&Path>, in_repo: Option<&str>, repo: &Path) -> Result<Option<Config>> {
+    resolve_from(explicit, in_repo, user_file(repo).as_deref())
 }
 
 fn resolve_from(explicit: Option<&Path>, in_repo: Option<&str>, user: Option<&Path>) -> Result<Option<Config>> {
     let read = |p: &Path| -> Result<Config> {
-        let text = fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
-        Config::parse(&text).with_context(|| format!("{}", p.display()))
+        let text = fs::read_to_string(p).map_err(|source| Error::Read { path: p.to_path_buf(), source })?;
+        Config::parse_from(&text, &p.display().to_string())
     };
     if let Some(p) = explicit {
         return read(p).map(Some);
     }
     if let Some(text) = in_repo {
-        return Config::parse(text).context("tsrc.toml").map(Some);
+        return Config::parse(text).map(Some);
     }
     match user {
         Some(p) if p.is_file() => read(p).map(Some),
