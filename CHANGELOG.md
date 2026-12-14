@@ -73,6 +73,7 @@ All notable changes to this project are documented in this file. The format foll
   <dir>`, and `tsrc ws refresh <target> <rev>` takes the repository and snapshot from the workspace and the state
   root. `bench/ws.sh` keeps the prototype's arguments.
 - `tsrc ws destroy` refuses a workspace that a live process holds.
+- ADRs move from `docs/internal/adr/` to `docs/adr/`; the README gains an Install section.
 
 ### Fixed
 

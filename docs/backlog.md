@@ -1,6 +1,6 @@
 # Backlog
 
-Reference: [ADR 0003](internal/adr/0003-workspaces-and-self-integration.md). Rule for every test with real agents:
+Reference: [ADR 0003](adr/0003-workspaces-and-self-integration.md). Rule for every test with real agents:
 they run through a subscription via the agent's CLI, never through an API key.
 
 ## Next
@@ -19,7 +19,7 @@ they run through a subscription via the agent's CLI, never through an API key.
 6. **More ecosystems**: 10 validated (bench 0005). Not testable on this machine: Java (JDK 8 too old), Gradle/Kotlin,
    C# (dotnet), Ruby, Elixir, Haskell, OCaml, Swift, Dart.
 7. **Named workspaces**: **done** (lot A, 2026-12-14). Workspaces, snapshots and holders live under a
-   per-repository state root ([ADR 0005](internal/adr/0005-per-repository-state-root.md)); every `tsrc ws` command
+   per-repository state root ([ADR 0005](adr/0005-per-repository-state-root.md)); every `tsrc ws` command
    takes a name or a path, and `exec <name>` finds the live holder, which keeps a `flock` on its file. Seen first on a
    Rust and Expo monorepo: a pid that changes at every `hold` had to be copied into each agent brief.
 8. **`tsrc ws list` / `status`**: **done** (lot A). Branch, commits ahead of the base, changed files, holder,
@@ -62,11 +62,13 @@ Lot E, in progress while lots A to D land.
   runners restrict.
 - **Changelog**: kept current in every pull request (Keep a Changelog, `[Unreleased]`).
 - **Names**: only public projects are named in the repository; others are described ("a Rust and Expo monorepo").
-- **v0.1.0**: after lot C, a tag and a GitHub release with Linux binaries of `tsrc` and `tsrc-fs`, built on a
-  machine of ours; the changelog's `[Unreleased]` becomes `[0.1.0]`. Hosts pin that tag (integration guide,
-  "Before shipping").
-- **Repository visibility**: public once v0.1.0 is out; history checked with gitleaks (62 commits, no leak,
-  2026-12-14).
+- **v0.1.0**: after lot C, a tag and a GitHub release with static Linux x86_64 binaries (musl) of `tsrc` and
+  `tsrc-fs` and their SHA-256, built on a machine of ours; `cargo install --git` at the tag for the others. The
+  changelog's `[Unreleased]` becomes `[0.1.0]`. Hosts pin that tag (integration guide, "Before shipping"). crates.io
+  once the crates' API is stable.
+- **Layout**: ADRs in `docs/adr/` (were `docs/internal/adr/`), an Install section in the README. **Done** 2026-12-14.
+- **Repository visibility**: public once v0.1.0 is out and the final checklist is approved; history checked with
+  gitleaks (62 commits, no leak, 2026-12-14).
 
 ## Build
 

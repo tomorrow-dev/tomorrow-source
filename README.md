@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="#the-result">The result</a> ·
-  <a href="docs/internal/adr/0003-workspaces-and-self-integration.md">Architecture</a> ·
+  <a href="docs/adr/0003-workspaces-and-self-integration.md">Architecture</a> ·
   <a href="#everything-we-measured">Benchmarks</a> ·
   <a href="docs/backlog.md">Roadmap</a> ·
   <a href="https://github.com/orgs/tomorrow-dev/discussions">Discussions</a>
@@ -86,16 +86,23 @@ A daemon on each machine gives every agent a workspace, then gets out of the way
 | **Per-agent limits and freshness** | A cgroup per agent (CPU, memory, no root); the workspace base follows `main` while the agent works | [0008](docs/benchmarks/0008-stale-bases.md), [0009](docs/benchmarks/0009-density.md) |
 
 The core only deals with what every project has: **POSIX files, a declared verification command, and Git**. Nothing
-in it is specific to a language. The design is [ADR 0003](docs/internal/adr/0003-workspaces-and-self-integration.md).
+in it is specific to a language. The design is [ADR 0003](docs/adr/0003-workspaces-and-self-integration.md).
 
 ## Try the `tsrc` command
 
-Linux with unprivileged user namespaces, Git and Rust. `tsrc ws` needs `tsrc-fs` next to it only for the FUSE
-backend.
+Linux with unprivileged user namespaces (most distributions; on Ubuntu 24.04 and later, AppArmor's
+`kernel.apparmor_restrict_unprivileged_userns` must be 0) and Git. macOS, Windows and most containers cannot mount the
+workspaces; `tsrc integrate` works everywhere.
 
 ```sh
-cargo build --release
-cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml --target-dir target   # optional: FUSE backend
+cargo install --locked --git https://github.com/tomorrow-dev/tomorrow-source tsrc-cli
+```
+
+`tsrc ws` needs `tsrc-fs` next to it only for the FUSE backend (`tsrc ws switch`): from a clone,
+`cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml` and copy `bench/tsrc-fs/target/release/tsrc-fs`
+next to `tsrc`, or point `TSRC_FS` at it.
+
+```sh
 
 # One named workspace per agent, kept in the repository's state root (.git/tsrc), over a shared snapshot.
 # A path (./ws, /tmp/ws) works wherever a name does; --repo picks another repository than the current one.
@@ -217,7 +224,7 @@ crates/tsrc-cli/        The tsrc command (tsrc ws ..., tsrc integrate, tsrc log)
 bench/                  Prototypes and benchmark scripts (ws.sh, tsrc-fs, real_agents*.py, sim.py, …)
 bench/results/          Raw results behind each benchmark note
 docs/benchmarks/        One note per benchmark: setup, numbers, findings, limits
-docs/internal/adr/      Architecture decisions: 0003 is current, 0001 and 0002 are kept for history
+docs/adr/      Architecture decisions: 0003 is current, 0001 and 0002 are kept for history
 docs/spec/              tomorrow-trace, the provenance format for agent changes
 docs/backlog.md         Roadmap
 scripts/check.sh        Every check, in one command
