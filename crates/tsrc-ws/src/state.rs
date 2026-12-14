@@ -60,7 +60,7 @@ impl State {
     /// # Errors
     /// If the workspace metadata cannot be read.
     pub fn of_workspace(ws: &Workspace) -> Result<Self> {
-        let repo = crate::read_line(&ws.dir.join("git/commondir"))?;
+        let repo = crate::git::read_line(&ws.dir.join("git/commondir"))?;
         Self::of(Path::new(&repo))
     }
 
@@ -177,7 +177,7 @@ impl State {
                 return Ok(Some(format!("workspace {name}")));
             }
         }
-        let list = crate::git(&self.repo, &["worktree", "list", "--porcelain"])?;
+        let list = crate::git::git(&self.repo, &["worktree", "list", "--porcelain"])?;
         let mut path = "";
         for line in list.lines() {
             if let Some(p) = line.strip_prefix("worktree ") {
