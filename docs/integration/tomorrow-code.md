@@ -67,7 +67,7 @@ both cases.
 
 ## Before shipping
 
-1. A stable API: depend on the crates at a pinned tag, not on the CLI output. Call `tsrc_ws::run_helper()` first in
+1. A stable API: depend on the crates at a pinned tag (`v0.1.0` or later), not on the CLI output. Call `tsrc_ws::run_helper()` first in
    `main` (ADR 0004); `State::create` makes a workspace as `tsrc ws create` does; errors are typed
    (`tsrc_ws::Error`: `InUse`, `Held`, `BranchCheckedOut`, `NotAWorkspace`...), so a host matches variants, never
    messages. Exit codes of the CLI: the command's own (127 when it does not exist), 1 when the agent must act, 2 for a usage

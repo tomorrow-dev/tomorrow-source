@@ -55,6 +55,25 @@ and [`uv`](https://docs.astral.sh/uv/) (it runs ShellCheck and Ruff without inst
   setup, the numbers, what they show and their limits. A single run is reported as such.
 - A decision that outlives the pull request is an ADR in `docs/adr/`.
 
+## Releasing
+
+For maintainers. There is no hosted CI, so a release is built and checked on a maintainer's machine:
+
+1. On `main`, `scripts/check.sh` green. Move `[Unreleased]` in `CHANGELOG.md` to `[X.Y.Z] - date`, bump `version`
+   in `Cargo.toml` and `bench/tsrc-fs/Cargo.toml`, merge that through a pull request.
+2. Build the static binaries and check them against the conformance suite:
+
+   ```sh
+   cargo build --release --locked --target x86_64-unknown-linux-musl --target-dir /tmp/tsrc-musl
+   cargo build --release --locked --manifest-path bench/tsrc-fs/Cargo.toml --target x86_64-unknown-linux-musl \
+     --target-dir /tmp/tsrc-musl
+   TSRC_WS="/tmp/tsrc-musl/x86_64-unknown-linux-musl/release/tsrc ws" TSRC_EXPECT_DIFF=rename_base_directory \
+     bench/conformance.sh
+   ```
+
+3. Pack `tsrc` and `tsrc-fs` as `tsrc-X.Y.Z-x86_64-linux.tar.gz`, write `SHA256SUMS`, tag `vX.Y.Z` and create the
+   GitHub release with both files and the changelog section as notes.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under the [Apache License, Version 2.0](LICENSE).

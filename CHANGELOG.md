@@ -2,9 +2,15 @@
 
 All notable changes to this project are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project will follow
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html) from its first release.
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor version may break the crates' API
+and the CLI; the changelog says how.
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-14
+
+The first release: a research preview. Workspaces for coding agents on Linux, warm build layers, self-integration,
+and the benchmarks behind them. Static Linux x86_64 binaries of `tsrc` and `tsrc-fs` are attached to the release.
 
 ### Added
 
@@ -137,3 +143,6 @@ All notable changes to this project are documented in this file. The format foll
   rest of a directory, and a base directory removed then created again comes back empty.
 - tsrc-fs: the server unmounts and exits when the process that started it dies, instead of keeping the mount and its
   namespace alive; a failed mount is reported on stderr instead of a panic.
+
+[Unreleased]: https://github.com/tomorrow-dev/tomorrow-source/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/tomorrow-dev/tomorrow-source/releases/tag/v0.1.0
