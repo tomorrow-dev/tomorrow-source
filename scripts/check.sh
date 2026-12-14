@@ -18,10 +18,11 @@ cargo fmt --check
 cargo clippy -q --all-targets -- -D warnings
 cargo test -q
 
-step "Rust (bench/tsrc-fs): fmt, clippy, build"
+step "Rust (bench/tsrc-fs): fmt, clippy, build, test"
 cargo fmt --manifest-path bench/tsrc-fs/Cargo.toml --check
 cargo clippy -q --manifest-path bench/tsrc-fs/Cargo.toml --release -- -D warnings
 cargo build -q --manifest-path bench/tsrc-fs/Cargo.toml --release
+cargo test -q --manifest-path bench/tsrc-fs/Cargo.toml --release
 
 step "Docs: relative links resolve"
 python3 - <<'PY'

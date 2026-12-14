@@ -100,7 +100,7 @@ cargo install --locked --git https://github.com/tomorrow-dev/tomorrow-source tsr
 
 `tsrc ws` needs `tsrc-fs` next to it only for the FUSE backend (`tsrc ws switch`): from a clone,
 `cargo build --release --manifest-path bench/tsrc-fs/Cargo.toml` and copy `bench/tsrc-fs/target/release/tsrc-fs`
-next to `tsrc`, or point `TSRC_FS` at it.
+next to `tsrc`, or point `TSRC_FS` at it. The FUSE backend is experimental.
 
 ```sh
 

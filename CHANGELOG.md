@@ -105,3 +105,7 @@ All notable changes to this project are documented in this file. The format foll
 - `tsrc --help` describes `log` and `integrate` correctly.
 - Commands in a workspace run without the host's rustc wrapper (sccache), whose server cannot see the workspace.
 - Every mount (`run`, `hold`, `warm`) recreates a missing work directory.
+- tsrc-fs: `rmdir` and `unlink` follow POSIX (`ENOTEMPTY`, `EISDIR`, `ENOTDIR`), so `git rm` no longer hides the
+  rest of a directory, and a base directory removed then created again comes back empty.
+- tsrc-fs: the server unmounts and exits when the process that started it dies, instead of keeping the mount and its
+  namespace alive; a failed mount is reported on stderr instead of a panic.
