@@ -4,15 +4,15 @@ Tomorrow Source is a research preview: the documentation is the architecture, th
 
 ## Architecture
 
-- [ADR 0005 — workspaces, snapshots and holders under a per-repository state root](internal/adr/0005-per-repository-state-root.md):
+- [ADR 0005 — workspaces, snapshots and holders under a per-repository state root](adr/0005-per-repository-state-root.md):
   what names, `list` and garbage collection rest on.
-- [ADR 0004 — a threaded host enters a workspace through a re-executed helper](internal/adr/0004-namespace-helper-for-threaded-hosts.md):
+- [ADR 0004 — a threaded host enters a workspace through a re-executed helper](adr/0004-namespace-helper-for-threaded-hosts.md):
   how an async host runs and destroys workspaces without `unsafe`.
-- [ADR 0003 — lightweight workspaces with shared warm builds, agents that integrate their own work](internal/adr/0003-workspaces-and-self-integration.md):
+- [ADR 0003 — lightweight workspaces with shared warm builds, agents that integrate their own work](adr/0003-workspaces-and-self-integration.md):
   the current design, decided by the real-agent benchmarks.
-- [ADR 0002 — layered daemon, merge queue first, overlayfs by default](internal/adr/0002-layered-daemon-overlay-first-merge-queue.md):
+- [ADR 0002 — layered daemon, merge queue first, overlayfs by default](adr/0002-layered-daemon-overlay-first-merge-queue.md):
   superseded in part by 0003, kept for history.
-- [ADR 0001 — provenance protocol, then an orchestrator on jj](internal/adr/0001-protocol-then-orchestrator-on-jj.md):
+- [ADR 0001 — provenance protocol, then an orchestrator on jj](adr/0001-protocol-then-orchestrator-on-jj.md):
   superseded in part by 0002, kept for history.
 - [tomorrow-trace](spec/tomorrow-trace.md): the draft provenance format for changes made by agents.
 
