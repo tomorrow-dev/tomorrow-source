@@ -11,9 +11,10 @@ workspace provider next to the Git one, chosen once at startup.
 
 | Tomorrow Code today | With Tomorrow Source |
 |---------------------|----------------------|
-| `git worktree add` under `.claude/worktrees/` | `tsrc ws create <git-dir> <base> <snapshot> <ws>` |
+| `git worktree add -b <branch>` under `.claude/worktrees/` | `tsrc ws create <name> <base> --branch <branch>` (resumes the branch if it exists) |
 | Warm pool: `pool-<n>` places keep `target/`, `node_modules/` | `tsrc ws warm` builds the layers of `tsrc.toml` once, keyed by lockfiles; every workspace mounts them |
-| Remove: `git worktree remove` | `tsrc ws destroy <ws>` |
+| Remove: `git worktree remove` | `tsrc ws destroy <name>` (refused while held) |
+| `git worktree list` | `tsrc ws list --json`: branch, commits ahead, changed files, holder, layers fresh or stale |
 | Overlaps between active worktrees | unchanged (Git), plus `tsrc ws refresh` to follow `main` when nothing overlaps |
 | Merging back | the agent runs `tsrc integrate` (lock, rebase, verify, move `main`) |
 
@@ -28,19 +29,24 @@ run in its own process, outside that namespace. Measured on 2026-12-09:
   `Made.path` can be that path.
 - **Commands: `tsrc ws exec`.** Shell commands must run inside the namespace to get the shared path. `nsenter`
   into the process that `tsrc ws run` leaves running is refused (it sits in a nested user namespace that does not own
-  the mount namespace), so `tsrc ws hold <ws>` keeps a process in the outer namespaces and prints its pid and the
-  host path; `tsrc ws exec <pid> -- cmd` enters them and drops to the real user. Verified: a write from the host is
+  the mount namespace), so `tsrc ws hold <name> --detach` leaves a process in the outer namespaces and prints its pid
+  and the host path; `tsrc ws exec <name> -- cmd` finds that holder by name, enters its namespaces and drops to the
+  real user. The pid changes at every `hold`; the name does not, so agent instructions never carry a pid. Verified: a write from the host is
   seen by `git status` inside, and a file written inside appears on the host, owned by the user.
 
-So the provider is: `create` → `hold` (path = `/proc/<pid>/root/tmp/tsrc-work`) → Bash tool through `tsrc ws exec`
-→ `integrate` → `destroy`.
+So the provider is: `create <name> --branch <b>` → `hold <name> --detach` (path = `/proc/<pid>/root/tmp/tsrc-work`)
+→ Bash tool through `tsrc ws exec <name>` → `integrate` → stop the holder → `destroy <name>`.
+
+Named workspaces live in the repository's state root, `<git-common-dir>/tsrc/`
+([ADR 0005](../internal/adr/0005-per-repository-state-root.md)); explicit paths still work in every command. `hold`
+and `run` warn on stderr when a layer was warmed for other lockfiles than the workspace's base.
 
 ## Renaming a directory from the base
 
 On overlayfs, `mv dir` works (coreutils copies when `rename` returns `EXDEV`), and so does renaming a directory the
 agent created. `git mv dir` and a bare `rename(2)` on a directory that comes from the base fail with "Invalid
-cross-device link". When a command's output has that error: kill the holder, `tsrc ws switch <ws>` (the workspace
-moves to FUSE with its changes), `tsrc ws hold` again, and rerun the command. FUSE is slower, so switch only then.
+cross-device link". When a command's output has that error: kill the holder, `tsrc ws switch <name>` (the workspace
+moves to FUSE with its changes), `tsrc ws hold <name> --detach` again, and rerun the command. FUSE is slower, so switch only then.
 
 ## Startup probe
 

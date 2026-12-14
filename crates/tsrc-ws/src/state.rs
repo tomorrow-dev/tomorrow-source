@@ -1,0 +1,241 @@
+//! The per-repository state root (ADR 0005): named workspaces, shared snapshots and live holders.
+//!
+//! ```text
+//! <git-common-dir>/tsrc/
+//!   workspaces/<name>/     one workspace
+//!   snapshots/<sha>/       read-only snapshots, shared by the workspaces on that commit
+//!   holders/<name>         pid of the live holder of <name>, which keeps the file locked
+//! ```
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail, ensure};
+use nix::fcntl::{Flock, FlockArg};
+
+use crate::Workspace;
+
+/// The state root of one repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    /// The repository's common git dir.
+    pub repo: PathBuf,
+    /// `<repo>/tsrc`.
+    pub root: PathBuf,
+}
+
+impl State {
+    /// The state root of the repository whose git dir (or common git dir) is `repo`.
+    ///
+    /// # Errors
+    /// If `repo` is not a Git directory.
+    pub fn of(repo: &Path) -> Result<Self> {
+        let common = rev_parse(Command::new("git").arg("--git-dir").arg(repo), repo)?;
+        Ok(Self { root: common.join("tsrc"), repo: common })
+    }
+
+    /// The state root of the repository that contains `dir`, as Git finds it from there.
+    ///
+    /// # Errors
+    /// If `dir` is not inside a Git repository.
+    pub fn discover(dir: &Path) -> Result<Self> {
+        let common = rev_parse(Command::new("git").current_dir(dir), dir)
+            .with_context(|| format!("{} is not in a Git repository: pass --repo", dir.display()))?;
+        Ok(Self { root: common.join("tsrc"), repo: common })
+    }
+
+    /// The state root a workspace belongs to, from its shared repository.
+    ///
+    /// # Errors
+    /// If the workspace metadata cannot be read.
+    pub fn of_workspace(ws: &Workspace) -> Result<Self> {
+        let repo = crate::read_line(&ws.dir.join("git/commondir"))?;
+        Self::of(Path::new(&repo))
+    }
+
+    /// The directory of workspace `name`.
+    ///
+    /// # Errors
+    /// If `name` is not a valid workspace name.
+    pub fn workspace_dir(&self, name: &str) -> Result<PathBuf> {
+        check_name(name)?;
+        Ok(self.root.join("workspaces").join(name))
+    }
+
+    /// The snapshot of commit `sha`.
+    #[must_use]
+    pub fn snapshot_dir(&self, sha: &str) -> PathBuf {
+        self.root.join("snapshots").join(sha)
+    }
+
+    /// The name of `ws` if it lives under this state root.
+    #[must_use]
+    pub fn name_of(&self, ws: &Workspace) -> Option<String> {
+        let dir = fs::canonicalize(&ws.dir).ok()?;
+        let parent = fs::canonicalize(self.root.join("workspaces")).ok()?;
+        (dir.parent()? == parent).then(|| dir.file_name()?.to_str().map(str::to_owned)).flatten()
+    }
+
+    /// The names of the workspaces under this state root, sorted.
+    ///
+    /// # Errors
+    /// If the state root cannot be read.
+    pub fn names(&self) -> Result<Vec<String>> {
+        let dir = self.root.join("workspaces");
+        let mut names = Vec::new();
+        match fs::read_dir(&dir) {
+            Ok(entries) => {
+                for e in entries {
+                    let name = e?.file_name().to_string_lossy().into_owned();
+                    // `create` builds a workspace aside, as `.<name>.tmp-<pid>`, before renaming it.
+                    if check_name(&name).is_ok() {
+                        names.push(name);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("read {}", dir.display())),
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// The pid of the live holder of workspace `name`, if any. The holder keeps an exclusive `flock` on its file,
+    /// which the kernel releases when it dies: a file that can be locked belongs to a dead holder.
+    #[must_use]
+    pub fn holder(&self, name: &str) -> Option<u32> {
+        let file = File::open(self.holder_file(name)).ok()?;
+        match Flock::lock(file, FlockArg::LockSharedNonblock) {
+            Ok(_) => None,
+            Err((mut file, _)) => {
+                let mut text = String::new();
+                file.read_to_string(&mut text).ok()?;
+                text.trim().parse().ok()
+            }
+        }
+    }
+
+    /// Record the calling process as the holder of workspace `name`, for as long as it keeps the returned lock.
+    ///
+    /// # Errors
+    /// If another live process holds it, or the file cannot be written.
+    pub fn record_holder(&self, name: &str) -> Result<Flock<File>> {
+        let path = self.holder_file(name);
+        fs::create_dir_all(path.parent().context("holder file")?)?;
+        let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
+        let Ok(mut lock) = Flock::lock(file, FlockArg::LockExclusiveNonblock) else {
+            bail!("workspace {name} is already held by process {}", self.holder(name).unwrap_or(0));
+        };
+        lock.set_len(0)?;
+        writeln!(lock, "{}", std::process::id())?;
+        Ok(lock)
+    }
+
+    /// Remove the holder file of workspace `name`, unless a live holder has it.
+    ///
+    /// # Errors
+    /// If the workspace is held, or the file exists but cannot be removed.
+    pub fn forget_holder(&self, name: &str) -> Result<()> {
+        if let Some(pid) = self.holder(name) {
+            bail!("workspace {name} is held by process {pid}: stop it first");
+        }
+        match fs::remove_file(self.holder_file(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Who has `branch` checked out: a workspace of this state root or a Git worktree of the repository. Two checkouts
+    /// of one branch would each move it under the other.
+    ///
+    /// # Errors
+    /// If a workspace cannot be read or Git fails.
+    pub fn branch_user(&self, branch: &str) -> Result<Option<String>> {
+        for name in self.names()? {
+            let ws = Workspace::open(self.workspace_dir(&name)?, crate::DEFAULT_WORK);
+            if ws.branch()?.as_deref() == Some(branch) {
+                return Ok(Some(format!("workspace {name}")));
+            }
+        }
+        let list = crate::git(&self.repo, &["worktree", "list", "--porcelain"])?;
+        let mut path = "";
+        for line in list.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                path = p;
+            } else if line.strip_prefix("branch refs/heads/") == Some(branch) {
+                return Ok(Some(format!("worktree {path}")));
+            }
+        }
+        Ok(None)
+    }
+
+    fn holder_file(&self, name: &str) -> PathBuf {
+        self.root.join("holders").join(name)
+    }
+}
+
+/// A workspace name: `[a-z0-9][a-z0-9._-]*`, at most 64 bytes.
+///
+/// # Errors
+/// If `name` is not one.
+pub fn check_name(name: &str) -> Result<()> {
+    let mut chars = name.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    let rest_ok = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
+    ensure!(
+        first_ok && rest_ok && name.len() <= 64,
+        "`{name}` is not a workspace name: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit"
+    );
+    Ok(())
+}
+
+/// Whether a command-line argument names a workspace rather than giving its path: a path has a `/`.
+#[must_use]
+pub fn is_name(arg: &str) -> bool {
+    !arg.contains('/')
+}
+
+fn rev_parse(cmd: &mut Command, at: &Path) -> Result<PathBuf> {
+    let out = cmd.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output()?;
+    if !out.status.success() {
+        bail!("{}: {}", at.display(), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let dir = PathBuf::from(String::from_utf8(out.stdout)?.trim());
+    Ok(fs::canonicalize(&dir).unwrap_or(dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        for ok in ["a", "agent-1", "fix_login.2", "0"] {
+            assert!(check_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "-a", ".a", "A", "a/b", "a b", &"a".repeat(65)] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+        assert!(is_name("agent-1"));
+        assert!(!is_name("./agent-1"));
+        assert!(!is_name("/tmp/agent-1"));
+    }
+
+    #[test]
+    fn holders() {
+        let t = tempfile::tempdir().unwrap();
+        let s = State { repo: t.path().into(), root: t.path().join("tsrc") };
+        assert_eq!(s.holder("w"), None);
+        let lock = s.record_holder("w").unwrap();
+        // flock locks belong to open files: another open of the same file, as another process would do, conflicts.
+        assert_eq!(s.holder("w"), Some(std::process::id()));
+        assert!(s.record_holder("w").is_err(), "a live holder blocks a second one");
+        assert!(s.forget_holder("w").is_err(), "a live holder is not forgotten");
+        drop(lock);
+        assert_eq!(s.holder("w"), None, "the lock goes with its holder");
+        s.forget_holder("w").unwrap();
+        s.forget_holder("w").unwrap();
+    }
+}

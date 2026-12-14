@@ -15,7 +15,10 @@
 //! <ws>/git          the workspace's git dir: HEAD, index, commondir -> shared repository
 //! <ws>/layers/<d>/  upper and workdir of each build layer
 //! <ws>/sha, lower   the base commit and the snapshot path
+//! <ws>/layer-bases  the build layers of the last mount, one `dir=base` per line
 //! ```
+//!
+//! Named workspaces live under the repository's state root ([`State`], ADR 0005).
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -29,6 +32,9 @@ use anyhow::{Context, Result, bail, ensure};
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, setns, unshare};
 use nix::unistd::{Gid, Uid, getgid, getuid};
+
+mod state;
+pub use state::{State, check_name, is_name};
 
 /// Where every workspace is mounted, inside its own mount namespace.
 pub const DEFAULT_WORK: &str = "/tmp/tsrc-work";
@@ -234,6 +240,11 @@ impl Workspace {
     fn mount(&self, layers: &[Layer], fuse_binary: &Path) -> Result<Option<Child>> {
         let (uid, gid) = (getuid(), getgid());
         let lower = self.lower()?;
+        let mut record = String::new();
+        for l in layers {
+            writeln!(record, "{}={}", l.dir.display(), l.base.display())?;
+        }
+        fs::write(self.dir.join("layer-bases"), record).context("record the build layers")?;
         // Root in a new user namespace, with a private mount namespace.
         unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS).context("unshare user and mount namespaces")?;
         map_ids((uid, gid), ROOT)?;
@@ -350,6 +361,226 @@ impl Workspace {
         map_ids((uid, gid), ROOT)?;
         fs::remove_dir_all(&self.dir).with_context(|| format!("remove {}", self.dir.display()))
     }
+
+    /// The repository the workspace shares objects and refs with.
+    ///
+    /// # Errors
+    /// If the workspace metadata cannot be read.
+    pub fn repo(&self) -> Result<PathBuf> {
+        read_line(&self.dir.join("git/commondir")).map(PathBuf::from)
+    }
+
+    /// The branch checked out in the workspace, or `None` on a detached head.
+    ///
+    /// # Errors
+    /// If the workspace metadata cannot be read.
+    pub fn branch(&self) -> Result<Option<String>> {
+        let head = read_line(&self.dir.join("git/HEAD"))?;
+        Ok(head.strip_prefix("ref: refs/heads/").map(str::to_owned))
+    }
+
+    /// Check out `branch` in the workspace instead of a detached head: the branch is created on the base commit if it
+    /// does not exist, and must already point at the base commit if it does. Commits made in the workspace then move
+    /// the branch, as in a Git worktree.
+    ///
+    /// # Errors
+    /// If the name is not a valid branch name, the branch points elsewhere, or Git fails.
+    pub fn attach_branch(&self, branch: &str) -> Result<()> {
+        let repo = self.repo()?;
+        let base = self.base()?;
+        git(&repo, &["check-ref-format", "--branch", branch])?;
+        let full = format!("refs/heads/{branch}");
+        match git(&repo, &["rev-parse", "--verify", "--quiet", &full]) {
+            Ok(at) => ensure!(at == base, "branch {branch} is at {at}, not at the workspace's base {base}"),
+            // An empty old value: create the branch only if nobody did meanwhile.
+            Err(_) => drop(git(&repo, &["update-ref", &full, &base, ""])?),
+        }
+        fs::write(self.dir.join("git/HEAD"), format!("ref: {full}\n"))?;
+        Ok(())
+    }
+
+    /// The build layers the workspace was last mounted with.
+    ///
+    /// # Errors
+    /// If the record exists but does not parse.
+    pub fn last_layers(&self) -> Result<Vec<Layer>> {
+        match fs::read_to_string(self.dir.join("layer-bases")) {
+            Ok(text) => text.lines().filter(|l| !l.is_empty()).map(Layer::parse).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// What a host needs to know about the workspace, without mounting it.
+    ///
+    /// # Errors
+    /// If the workspace metadata cannot be read or Git fails.
+    pub fn summary(&self, name: Option<String>, holder: Option<u32>) -> Result<Summary> {
+        let gitdir = self.dir.join("git");
+        let base = self.base()?;
+        let head = git(&gitdir, &["rev-parse", "HEAD"])?;
+        let ahead = git(&gitdir, &["rev-list", "--count", &format!("{base}..{head}")])?.parse()?;
+        let mut changed = Vec::new();
+        touched_paths(&self.dir.join("u"), Path::new(""), &mut changed)?;
+        changed.sort();
+        let repo = self.repo()?;
+        let layers = self.last_layers()?;
+        let fresh = layer_freshness(&repo, &base, &layers)?;
+        let layers = layers.into_iter().zip(fresh).map(|(layer, fresh)| LayerState { layer, fresh }).collect();
+        Ok(Summary {
+            name,
+            dir: self.dir.clone(),
+            branch: self.branch()?,
+            base,
+            head,
+            ahead,
+            changed,
+            holder,
+            backend: self.backend(),
+            layers,
+        })
+    }
+}
+
+/// A workspace as `tsrc ws list` and `status` show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    /// Its name, if it lives under a state root.
+    pub name: Option<String>,
+    pub dir: PathBuf,
+    /// The branch checked out, `None` on a detached head.
+    pub branch: Option<String>,
+    /// The commit it was created on (or refreshed to).
+    pub base: String,
+    pub head: String,
+    /// Commits on `head` that are not on `base`.
+    pub ahead: u32,
+    /// Paths the agent wrote or deleted, not committed or not: the content of its layer.
+    pub changed: Vec<PathBuf>,
+    /// The pid of its live holder.
+    pub holder: Option<u32>,
+    pub backend: Backend,
+    /// The build layers of its last mount.
+    pub layers: Vec<LayerState>,
+}
+
+/// A build layer of a workspace, and whether its warm build matches the workspace's base.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerState {
+    pub layer: Layer,
+    /// `Some(false)` when the base's key files (lockfiles) differ from those the warm build was made for: the agent
+    /// rebuilds what changed on its first build. `None` when the repository does not declare that layer.
+    pub fresh: Option<bool>,
+}
+
+impl Summary {
+    /// One JSON object, on one line.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let opt = |v: Option<&str>| v.map_or_else(|| "null".to_owned(), json);
+        let changed: Vec<String> = self.changed.iter().map(|p| json(&p.to_string_lossy())).collect();
+        let layers: Vec<String> = self
+            .layers
+            .iter()
+            .map(|l| {
+                let fresh = l.fresh.map_or("null", |f| if f { "true" } else { "false" });
+                format!(
+                    r#"{{"dir":{},"base":{},"fresh":{fresh}}}"#,
+                    json(&l.layer.dir.to_string_lossy()),
+                    json(&l.layer.base.to_string_lossy())
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"name":{},"dir":{},"branch":{},"base":{},"head":{},"ahead":{},"changed":[{}],"holder":{},"backend":{},"layers":[{}]}}"#,
+            opt(self.name.as_deref()),
+            json(&self.dir.to_string_lossy()),
+            opt(self.branch.as_deref()),
+            json(&self.base),
+            json(&self.head),
+            self.ahead,
+            changed.join(","),
+            self.holder.map_or_else(|| "null".to_owned(), |p| p.to_string()),
+            json(match self.backend {
+                Backend::Overlay => "overlay",
+                Backend::Fuse => "fuse",
+            }),
+            layers.join(","),
+        )
+    }
+}
+
+fn json(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The commit `rev` names in the repository whose git dir is `repo`.
+///
+/// # Errors
+/// If `rev` does not name a commit.
+pub fn resolve(repo: &Path, rev: &str) -> Result<String> {
+    git(repo, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])
+}
+
+/// The build layers of `rev`: those of its `tsrc.toml`, or, without one, those guessed from its lockfiles.
+///
+/// # Errors
+/// If `tsrc.toml` exists at `rev` but does not parse.
+pub fn build_layers(repo: &Path, rev: &str) -> Result<tsrc_config::Build> {
+    let git = |args: &[&str]| Command::new("git").arg("--git-dir").arg(repo).args(args).stderr(Stdio::null()).output();
+    let text = git(&["show", &format!("{rev}:tsrc.toml")]).context("read tsrc.toml")?;
+    if text.status.success() {
+        return Ok(tsrc_config::Config::parse(&String::from_utf8_lossy(&text.stdout))?.build);
+    }
+    Ok(tsrc_config::Build::detect(|f| {
+        git(&["cat-file", "-e", &format!("{rev}:{f}")]).is_ok_and(|o| o.status.success())
+    }))
+}
+
+/// For each of `layers`, whether its warm build is the one [`warm`] would make for commit `sha`: same layer
+/// declaration, same key files. `None` for a layer the repository does not declare at `sha`.
+///
+/// # Errors
+/// If Git fails or `tsrc.toml` does not parse.
+pub fn layer_freshness(repo: &Path, sha: &str, layers: &[Layer]) -> Result<Vec<Option<bool>>> {
+    if layers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let declared = build_layers(repo, sha)?;
+    layers
+        .iter()
+        .map(|l| {
+            let Some(d) = declared.layer.iter().find(|d| Path::new(&d.dir) == l.dir) else {
+                return Ok(None);
+            };
+            // Warm builds are named after their key, wherever the cache is.
+            Ok(Some(warm_dir(repo, sha, d, Path::new(""))?.file_name() == l.base.file_name()))
+        })
+        .collect()
+}
+
+/// Where [`warm`] keeps the warm build of `layer` for commit `sha` in `cache`: keyed by the layer's declaration and
+/// the content of its key files at `sha`.
+fn warm_dir(repo: &Path, sha: &str, layer: &tsrc_config::BuildLayer, cache: &Path) -> Result<PathBuf> {
+    let mut id = format!("{}\0{}\0", layer.dir, layer.warm);
+    for k in &layer.key {
+        let blob = git(repo, &["rev-parse", &format!("{sha}:{k}")]).unwrap_or_else(|_| "-".into());
+        writeln!(id, "{k}\0{blob}")?;
+    }
+    let key = hash(&id)?;
+    Ok(cache.join(format!("{}-{}", layer.dir.replace('/', "_"), &key[..16])))
 }
 
 /// First argument of a re-execution of the host binary as the namespace helper ([`run_helper`]).
@@ -476,22 +707,17 @@ pub fn warm(
     tsrc: &Path,
 ) -> Result<PathBuf> {
     let repo = fs::canonicalize(repo)?;
-    let sha = git(&repo, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
-    let mut id = format!("{}\0{}\0", layer.dir, layer.warm);
-    for k in &layer.key {
-        let blob = git(&repo, &["rev-parse", &format!("{sha}:{k}")]).unwrap_or_else(|_| "-".into());
-        writeln!(id, "{k}\0{blob}")?;
-    }
-    let key = hash(&id)?;
+    let sha = resolve(&repo, rev)?;
     fs::create_dir_all(cache)?;
     let cache = fs::canonicalize(cache)?;
-    let out = cache.join(format!("{}-{}", layer.dir.replace('/', "_"), &key[..16]));
+    let out = warm_dir(&repo, &sha, layer, &cache)?;
+    let key = out.file_name().and_then(OsStr::to_str).and_then(|n| n.rsplit('-').next()).unwrap_or_default().to_owned();
     if out.is_dir() {
         // The modification time records the last use, for `gc`.
         File::open(&out)?.set_modified(std::time::SystemTime::now())?;
         return Ok(out);
     }
-    let seed = cache.join(format!(".seed-{}-{}", std::process::id(), &key[..16]));
+    let seed = cache.join(format!(".seed-{}-{key}", std::process::id()));
     Workspace::create(&repo, &sha, snapshot, &seed, Path::new(DEFAULT_WORK))?;
     let built = Command::new(tsrc).args(["ws", "run"]).arg(&seed).args(["sh", "-c", &layer.warm]).status();
     let result = match built {

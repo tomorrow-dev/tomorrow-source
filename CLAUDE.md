@@ -16,6 +16,7 @@ command. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.m
 ## Code map
 
 - `crates/tsrc-ws`: workspaces (namespaces, overlay mounts, layers); `crates/tsrc-cli`: the `tsrc` binary.
+- `crates/tsrc-ws/src/state.rs`: state root `<git-common-dir>/tsrc/` (named workspaces, snapshots, holders; ADR 0005).
 - `crates/tsrc-config`: `tsrc.toml` (integrate, verify, merge, build layers).
 - `crates/tsrc-integrate`: lock, rebase, verification from `tsrc.toml`, move the target branch.
 - `bench/ws.sh`: universal workspace (overlayfs + user namespaces); `bench/tsrc-fs/`: FUSE workspace.
@@ -38,4 +39,5 @@ command. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.m
 - `tsrc ws run` unshares in-process: it must stay single-threaded before `exec`.
 - `git read-tree -m` checks the work tree: `tsrc ws refresh` rewrites index entries with `update-index --index-info`.
 - `tsrc ws run --cpu/--memory` re-executes itself under `systemd-run --user --scope` (`TSRC_SCOPED` stops the loop).
+- A `tsrc ws` argument without `/` is a workspace name: tests and scripts pass paths as `./ws` or absolute.
 - Everything is in English.
