@@ -34,6 +34,15 @@ pub fn command(ws: Ws) -> Result<ExitCode> {
         Ws::List { at, json } => list(&at, json),
         Ws::Status { target, at, json } => status(&target, &at, json),
         Ws::Destroy { target, at } => {
+            if is_name(&target) {
+                // What a crash in `destroy` left: not a whole workspace any more, but still under the state root.
+                let state = at.state()?;
+                let dir = state.workspace_dir(&target)?;
+                if dir.is_dir() && Workspace::open(&dir, work()).check().is_err() {
+                    state.remove_broken(&target)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
             let (ws, named) = at.open(&target)?;
             if let Some((state, name)) = &named {
                 state.forget_holder(name)?;
@@ -114,7 +123,11 @@ fn create(target: &str, rev: Option<&str>, branch: Option<&str>, at: &At, snapsh
         .stdout(Stdio::null())
         .status()
         .context("refresh the index")?;
-    ensure!(refreshed.success(), "could not refresh the new workspace's index: {refreshed}");
+    if !refreshed.success() {
+        // Leaves nothing behind: a retry must not trip on this workspace or its branch.
+        let _ = ws.destroy_command().status();
+        bail!("could not refresh the new workspace's index: {refreshed}");
+    }
     println!("{}", ws.dir().display());
     Ok(ExitCode::SUCCESS)
 }
@@ -234,7 +247,13 @@ fn stop(name: &str, at: &At) -> Result<ExitCode> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).context("kill the holder")?;
-    Ok(ExitCode::SUCCESS)
+    for _ in 0..50 {
+        if !state.is_held(name) {
+            return Ok(ExitCode::SUCCESS);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    bail!("the holder of {name} did not stop")
 }
 
 fn exec(holder: &str, at: &At, heavy: bool, cmd: &[OsString]) -> Result<ExitCode> {
@@ -317,8 +336,12 @@ fn list(at: &At, json: bool) -> Result<ExitCode> {
     for name in state.names()? {
         let ws = Workspace::open(state.workspace_dir(&name)?, work());
         let holder = state.holder(&name);
-        let s = ws.summary(Some(name), holder, explicit.as_deref())?;
-        lines.push(if json { s.to_json() } else { summary_text(&s, false) });
+        // One broken entry (a crash in `destroy`, an invalid tsrc.toml) is reported, not fatal to the listing.
+        match ws.summary(Some(name.clone()), holder, explicit.as_deref()) {
+            Ok(s) => lines.push(if json { s.to_json() } else { summary_text(&s, false) }),
+            Err(e) if json => lines.push(serde_json::json!({"name": name, "error": format!("{e:#}")}).to_string()),
+            Err(e) => lines.push(format!("{name:<20} BROKEN: {e:#} (tsrc ws destroy {name})")),
+        }
     }
     let mut out = std::io::stdout().lock();
     for line in lines {
@@ -348,10 +371,10 @@ fn status(target: &str, at: &At, json: bool) -> Result<ExitCode> {
 fn refresh(target: &str, rev: &str, at: &At, snapshot: Option<PathBuf>) -> Result<ExitCode> {
     let (ws, _) = at.open(target)?;
     let state = State::of(&ws.repo()?)?;
-    // Resolved once: the snapshot is named after the commit it holds, even if `rev` moves meanwhile.
-    let sha = tsrc_ws::resolve_commit(state.repo(), rev)?;
-    let snapshot = snapshot.unwrap_or_else(|| state.snapshot_dir(&sha));
-    let r = ws.refresh(state.repo(), &sha, &snapshot)?;
+    let r = match snapshot {
+        Some(s) => ws.refresh(state.repo(), &tsrc_ws::resolve_commit(state.repo(), rev)?, &s)?,
+        None => state.refresh(&ws, rev)?,
+    };
     let moved = matches!(r, Refresh::Moved { .. } | Refresh::UpToDate);
     match r {
         Refresh::Moved { from, to } => println!("MOVED {from} -> {to}"),
@@ -382,17 +405,12 @@ fn warm(rev: &str, at: &At, cache: Option<PathBuf>, snapshot: Option<PathBuf>) -
 fn gc(at: &At, cache: Option<&Path>, keep: usize) -> Result<ExitCode> {
     // Outside a repository, with only a cache to clean, there is no state root to clean.
     let state = if at.repo.is_none() && cache.is_some() { at.state().ok() } else { Some(at.state()?) };
-    let mut in_use = Vec::new();
     let mut caches: Vec<PathBuf> = cache.map(Path::to_path_buf).into_iter().collect();
+    // Warm builds mounted under a live workspace stay, however old.
+    let mut in_use = Vec::new();
     if let Some(s) = &state {
         caches.push(s.warm_dir());
-        // Warm builds mounted under a live workspace stay, however old.
-        for name in s.names()? {
-            let ws = Workspace::open(s.workspace_dir(&name)?, work());
-            if ws.in_use() {
-                in_use.extend(ws.last_layers()?.into_iter().map(|l| l.base().to_path_buf()));
-            }
-        }
+        in_use = s.warm_builds_in_use()?;
     }
     let mut removed = state.map(|s| s.gc()).transpose()?.unwrap_or_default();
     for c in caches.iter().filter(|c| c.is_dir()) {

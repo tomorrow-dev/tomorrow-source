@@ -164,3 +164,13 @@ fn a_target_moved_meanwhile_is_reported() {
     assert_eq!(r, Outcome::TargetMoved { target: "main".into() });
     assert!(!git(&main, &["log", "--format=%s", "main"]).contains("code.txt"));
 }
+
+#[test]
+fn uncommitted_files_are_not_verified_into_main() {
+    let (_t, main, a, _b) = setup("[verify]\ncommand = \"test -f gen.rs\"\n");
+    commit(&a, "code.txt", "two\n");
+    fs::write(a.join("gen.rs"), "// generated, not committed\n").unwrap();
+    let before = git(&main, &["rev-parse", "main"]);
+    assert_eq!(integrate(&a, None).unwrap(), Outcome::Uncommitted { files: vec!["gen.rs".into()] });
+    assert_eq!(git(&main, &["rev-parse", "main"]), before);
+}

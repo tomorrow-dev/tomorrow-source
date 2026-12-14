@@ -16,7 +16,7 @@ impl Workspace {
     /// current binary (`/proc/self/exe`) as a helper, which enters the namespaces in a fresh single-threaded process
     /// and then behaves as [`Workspace::run`]. Nothing runs between fork and exec. The host binary must call
     /// [`run_helper`] at the top of `main`, before any thread starts. The helper exits with the command's code, or
-    /// 125 after printing the error if the workspace cannot be set up.
+    /// 125 after printing the error if the workspace cannot be set up, 127 if the command does not exist.
     #[must_use]
     pub fn command<S: AsRef<OsStr>>(
         &self,
@@ -34,6 +34,13 @@ impl Workspace {
         }
         c.args(cmd);
         c
+    }
+
+    /// A command that moves the workspace to FUSE ([`Workspace::switch_to_fuse`]) from a helper process, like
+    /// [`Workspace::command`].
+    #[must_use]
+    pub fn switch_command(&self) -> Command {
+        helper_command("switch", self)
     }
 
     /// A command that deletes the workspace ([`Workspace::destroy`]) from a helper process, like
@@ -55,6 +62,7 @@ pub(crate) fn helper_command(action: &str, ws: &Workspace) -> Command {
 pub(crate) enum HelperCall {
     Run { ws: PathBuf, work: PathBuf, fuse: PathBuf, layers: Vec<Layer>, cmd: Vec<OsString> },
     Destroy { ws: PathBuf, work: PathBuf },
+    Switch { ws: PathBuf, work: PathBuf },
 }
 
 impl HelperCall {
@@ -69,6 +77,9 @@ impl HelperCall {
             let (ws, work) = (PathBuf::from(next("workspace")?), PathBuf::from(next("work")?));
             if action == "destroy" {
                 return Ok(Self::Destroy { ws, work });
+            }
+            if action == "switch" {
+                return Ok(Self::Switch { ws, work });
             }
             ensure!(action == "run", "helper: unknown action {}", action.display());
             let fuse = PathBuf::from(next("fuse binary")?);
@@ -85,6 +96,7 @@ impl HelperCall {
         match self {
             Self::Run { ws, work, fuse, layers, cmd } => Workspace::open(ws, work).run(&layers, &cmd, &fuse, &[]),
             Self::Destroy { ws, work } => Workspace::open(ws, work).destroy().map(|()| 0),
+            Self::Switch { ws, work } => Workspace::open(ws, work).switch_to_fuse().map(|()| 0),
         }
     }
 }
@@ -98,7 +110,8 @@ pub fn run_helper() -> Option<i32> {
         Ok(code) => code,
         Err(e) => {
             eprintln!("tsrc-ws: {e:#}");
-            125
+            // As a shell does: 127 when the command does not exist, 125 when the workspace cannot be set up.
+            if matches!(e, crate::Error::CommandNotFound { .. }) { 127 } else { 125 }
         }
     })
 }
@@ -127,6 +140,9 @@ mod tests {
         let d = ws.destroy_command();
         let call = HelperCall::parse(d.get_args().map(OsStr::to_os_string)).unwrap().unwrap();
         assert_eq!(call, HelperCall::Destroy { ws: "/ws dir".into(), work: "/tmp/w".into() });
+        let s = ws.switch_command();
+        let call = HelperCall::parse(s.get_args().map(OsStr::to_os_string)).unwrap().unwrap();
+        assert_eq!(call, HelperCall::Switch { ws: "/ws dir".into(), work: "/tmp/w".into() });
         assert!(HelperCall::parse(["ws".into()].into_iter()).is_none());
     }
 }

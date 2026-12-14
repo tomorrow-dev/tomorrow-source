@@ -6,10 +6,10 @@ use std::process::{Command, Stdio};
 
 use anyhow::Context;
 
-use crate::error::{Result, ensure};
+use crate::error::{Result, bail, ensure};
 use crate::git::{extract_snapshot, git, git_bytes, resolve_commit};
 use crate::upper::touched_paths;
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, write_atomic};
 
 impl Workspace {
     /// Move the workspace onto a newer commit of the repository, keeping the agent's uncommitted changes, when no file
@@ -22,6 +22,9 @@ impl Workspace {
         self.check()?;
         // A mounted workspace keeps its old base until remounted while its index would move: refused instead.
         let _lock = self.lock_exclusive()?;
+        if self.dir.join(REFRESHING).is_file() {
+            return self.finish_refresh();
+        }
         let repo = fs::canonicalize(repo)?;
         let gitdir = self.dir.join("git");
         let old = self.base()?;
@@ -45,7 +48,10 @@ impl Workspace {
         if !overlap.is_empty() {
             return Ok(Refresh::Overlap { paths: overlap });
         }
-        if !snapshot.exists() {
+        if snapshot.exists() {
+            // Marks the snapshot as just used, so that `State::gc` keeps it.
+            let _ = fs::File::open(snapshot).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        } else {
             extract_snapshot(&repo, &new, snapshot)?;
         }
         // The agent did not touch these paths, so their index entries are still those of `old`: point them at `new`
@@ -74,27 +80,61 @@ impl Workspace {
             info.extend_from_slice(path);
             info.push(0);
         }
+        // The new index is built aside; the intent is recorded; then `finish_refresh` moves the branch first, the
+        // only step that can be refused, and the rest after. A crash at any point leaves either nothing changed or
+        // a refresh that the next `refresh` completes (mounting refuses the workspace until then).
+        let new_index = gitdir.join("index.refresh");
+        if gitdir.join("index").is_file() {
+            fs::copy(gitdir.join("index"), &new_index)?;
+        }
         let mut child = Command::new("git")
             .env("GIT_DIR", &gitdir)
+            .env("GIT_INDEX_FILE", &new_index)
             .args(["update-index", "-z", "--index-info"])
             .stdin(Stdio::piped())
             .spawn()?;
         std::io::Write::write_all(&mut child.stdin.take().context("update-index stdin")?, &info)?;
         ensure!(child.wait()?.success(), "git update-index --index-info failed");
-        // A workspace on a branch keeps it: the branch moves from the old base to the new one, as long as nobody else
-        // moved it meanwhile. A detached workspace moves its head.
-        match self.branch()? {
-            Some(b) => {
-                git(&repo, &["update-ref", &format!("refs/heads/{b}"), &new, &old])
-                    .with_context(|| format!("move branch {b} from {old} to {new}"))?;
-            }
-            None => fs::write(gitdir.join("HEAD"), format!("{new}\n"))?,
+        let snapshot = fs::canonicalize(snapshot)?;
+        write_atomic(&self.dir.join(REFRESHING), &format!("{old}\n{new}\n{}\n", snapshot.display()))?;
+        self.finish_refresh()
+    }
+
+    /// Complete a refresh recorded in `refreshing`: move the branch (or the detached head) from the old base to the
+    /// new one, then install the new index, base and snapshot. If the branch moved elsewhere meanwhile, nothing
+    /// changes and the record is dropped.
+    fn finish_refresh(&self) -> Result<Refresh> {
+        let gitdir = self.dir.join("git");
+        let record = fs::read_to_string(self.dir.join(REFRESHING))?;
+        let mut lines = record.lines();
+        let (Some(old), Some(new), Some(snapshot)) = (lines.next(), lines.next(), lines.next()) else {
+            bail!("{}: unreadable refresh record", self.dir.display());
+        };
+        let repo = self.repo()?;
+        let moved = if let Some(b) = self.branch()? {
+            let full = format!("refs/heads/{b}");
+            git(&repo, &["update-ref", &full, new, old]).is_ok() || git(&repo, &["rev-parse", &full])? == new
+        } else {
+            write_atomic(&gitdir.join("HEAD"), &format!("{new}\n"))?;
+            true
+        };
+        if !moved {
+            let _ = fs::remove_file(gitdir.join("index.refresh"));
+            fs::remove_file(self.dir.join(REFRESHING))?;
+            bail!("the branch of {} moved during the refresh: nothing was changed", self.dir.display());
         }
-        fs::write(self.dir.join("lower"), format!("{}\n", fs::canonicalize(snapshot)?.display()))?;
-        fs::write(self.dir.join("sha"), format!("{new}\n"))?;
-        Ok(Refresh::Moved { from: old, to: new })
+        if gitdir.join("index.refresh").is_file() {
+            fs::rename(gitdir.join("index.refresh"), gitdir.join("index"))?;
+        }
+        write_atomic(&self.dir.join("lower"), &format!("{snapshot}\n"))?;
+        write_atomic(&self.dir.join("sha"), &format!("{new}\n"))?;
+        fs::remove_file(self.dir.join(REFRESHING))?;
+        Ok(Refresh::Moved { from: old.to_owned(), to: new.to_owned() })
     }
 }
+
+/// The record of a refresh in progress, in the workspace directory.
+pub(crate) const REFRESHING: &str = "refreshing";
 
 /// The result of [`Workspace::refresh`].
 #[derive(Debug, PartialEq, Eq)]

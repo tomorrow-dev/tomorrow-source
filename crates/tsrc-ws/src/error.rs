@@ -7,6 +7,9 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// The directory is not a warm-build cache made by `warm`: `gc` never cleans anything else.
+    #[error("{} is not a tsrc warm-build cache (no .tsrc-warm-cache)", dir.display())]
+    NotAWarmCache { dir: PathBuf },
     /// The directory is not a workspace: a mistyped path is never acted on.
     #[error("{} is not a tsrc workspace (no {missing})", dir.display())]
     NotAWorkspace { dir: PathBuf, missing: &'static str },
@@ -19,6 +22,9 @@ pub enum Error {
     /// A `switch` was interrupted: it must run again before the workspace is mounted.
     #[error("workspace {}: an interrupted `tsrc ws switch`, run it again", dir.display())]
     InterruptedSwitch { dir: PathBuf },
+    /// A `refresh` was interrupted: it must run again before the workspace is mounted.
+    #[error("workspace {}: an interrupted `tsrc ws refresh`, run it again", dir.display())]
+    InterruptedRefresh { dir: PathBuf },
     /// A live process holds the workspace.
     #[error("workspace {name} is already held")]
     Held { name: String },
@@ -39,12 +45,24 @@ pub enum Error {
     /// Not a build layer (`dir=base`, `dir` relative inside the workspace).
     #[error("layer `{text}`: {reason}")]
     InvalidLayer { text: String, reason: &'static str },
+    /// The command to run in the workspace does not exist there.
+    #[error("{}: command not found in the workspace", program.display())]
+    CommandNotFound { program: std::ffi::OsString },
     /// The configuration (`tsrc.toml`, `--config`, the user's file) is invalid.
     #[error(transparent)]
     Config(#[from] tsrc_config::Error),
     /// Anything else, with its context.
     #[error("{0:#}")]
     Other(anyhow::Error),
+}
+
+/// The error of an `exec` that failed: [`Error::CommandNotFound`] when there is no such program.
+pub(crate) fn exec_error(err: std::io::Error, program: &std::ffi::OsStr) -> Error {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        Error::CommandNotFound { program: program.to_owned() }
+    } else {
+        Error::Other(anyhow::Error::from(err).context(format!("exec {}", program.display())))
+    }
 }
 
 /// A result of `tsrc-ws`.

@@ -135,6 +135,47 @@ impl State {
         Ok(names)
     }
 
+    /// Every workspace of this state root: the named ones, by name, and those created by path over its snapshots, by
+    /// path. A directory that is no longer a whole workspace (a crash in `destroy`) is left out.
+    ///
+    /// # Errors
+    /// If the state root cannot be read.
+    pub fn workspaces(&self) -> Result<Vec<(String, Workspace)>> {
+        let mut all = Vec::new();
+        for name in self.names()? {
+            let ws = Workspace::open(self.workspace_dir(&name)?, crate::DEFAULT_WORK);
+            if ws.check().is_ok() {
+                all.push((name, ws));
+            }
+        }
+        for dir in self.paths() {
+            let ws = Workspace::open(&dir, crate::DEFAULT_WORK);
+            if ws.check().is_ok() {
+                all.push((dir.display().to_string(), ws));
+            }
+        }
+        Ok(all)
+    }
+
+    /// The workspaces recorded as created by path, whether they still exist or not.
+    fn paths(&self) -> Vec<PathBuf> {
+        fs::read_to_string(self.root.join("paths")).unwrap_or_default().lines().map(PathBuf::from).collect()
+    }
+
+    /// The warm builds mounted under a live workspace of this state root, which `gc` must keep however old.
+    ///
+    /// # Errors
+    /// If the state root cannot be read.
+    pub fn warm_builds_in_use(&self) -> Result<Vec<PathBuf>> {
+        let mut all = Vec::new();
+        for (_, ws) in self.workspaces()? {
+            for m in ws.live_mounts() {
+                all.extend(m.layers);
+            }
+        }
+        Ok(all)
+    }
+
     /// Whether a live process holds workspace `name`. The holder keeps an exclusive `flock` on its file, which the
     /// kernel releases when it dies.
     #[must_use]
@@ -195,10 +236,9 @@ impl State {
     /// # Errors
     /// If a workspace cannot be read or Git fails.
     pub fn branch_user(&self, branch: &str) -> Result<Option<String>> {
-        for name in self.names()? {
-            let ws = Workspace::open(self.workspace_dir(&name)?, crate::DEFAULT_WORK);
-            if ws.branch()?.as_deref() == Some(branch) {
-                return Ok(Some(format!("workspace {name}")));
+        for (label, ws) in self.workspaces()? {
+            if ws.branch().ok().flatten().as_deref() == Some(branch) {
+                return Ok(Some(format!("workspace {label}")));
             }
         }
         let list = crate::git::git(&self.repo, &["worktree", "list", "--porcelain"])?;
@@ -262,28 +302,24 @@ impl State {
     pub fn gc(&self) -> Result<Vec<PathBuf>> {
         let _lock = self.lock()?;
         let mut removed = Vec::new();
+        // A snapshot is used while it is a workspace's base or under a live mount (the base before a refresh, until
+        // that mount ends).
         let mut used = Vec::new();
-        for name in self.names()? {
-            if let Ok(lower) = Workspace::open(self.workspace_dir(&name)?, crate::DEFAULT_WORK).lower() {
-                used.push(lower);
-            }
+        for (_, ws) in self.workspaces()? {
+            used.extend(ws.lower().ok());
+            used.extend(ws.live_mounts().into_iter().map(|m| m.lower));
         }
-        // Workspaces made by path: keep those that still exist, and their snapshots.
-        let paths = self.root.join("paths");
-        let listed = fs::read_to_string(&paths).unwrap_or_default();
-        let alive: Vec<&str> = listed.lines().filter(|l| Path::new(l).join("lower").is_file()).collect();
-        for dir in &alive {
-            if let Ok(lower) = Workspace::open(dir, crate::DEFAULT_WORK).lower() {
-                used.push(lower);
-            }
-        }
-        if alive.len() != listed.lines().count() {
+        let used: Vec<PathBuf> = used.iter().filter_map(|u| fs::canonicalize(u).ok()).collect();
+        // Workspaces made by path: forget those that are gone.
+        let listed = self.paths();
+        let alive: Vec<&PathBuf> = listed.iter().filter(|d| d.join("lower").is_file()).collect();
+        if alive.len() != listed.len() {
             let mut text = String::new();
-            for l in &alive {
-                text.push_str(l);
+            for d in &alive {
+                text.push_str(&d.display().to_string());
                 text.push('\n');
             }
-            fs::write(&paths, text)?;
+            fs::write(self.root.join("paths"), text)?;
         }
         let recent = std::time::SystemTime::now() - SNAPSHOT_GRACE;
         for entry in read_dir(&self.root.join("snapshots"))? {
@@ -293,16 +329,21 @@ impl State {
             let unused = !name.contains(".tmp-")
                 && !used.iter().any(|u| fs::canonicalize(&path).is_ok_and(|p| &p == u))
                 && entry.metadata()?.modified()? < recent;
-            if leftover || unused {
-                if entry.file_type()?.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }
-                    .with_context(|| format!("remove {}", path.display()))?;
+            if leftover {
+                remove(&path)?;
+                removed.push(path);
+            } else if unused {
+                // Renamed first: an interrupted removal leaves a leftover, never a partial snapshot under its name.
+                let doomed = crate::git::scratch_dir(&path)?;
+                fs::rename(&path, doomed.join("snapshot"))?;
+                remove(&doomed)?;
                 removed.push(path);
             }
         }
         for entry in read_dir(&self.root.join("workspaces"))? {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') && name.rsplit_once(".tmp-").is_some_and(|(_, pid)| dead(pid)) {
-                fs::remove_dir_all(entry.path())?;
+                remove(&entry.path())?;
                 removed.push(entry.path());
             }
         }
@@ -314,6 +355,29 @@ impl State {
             }
         }
         Ok(removed)
+    }
+
+    /// Move `ws` onto the commit `rev` names now, over this state root's snapshot of it: the commit is resolved once,
+    /// so the snapshot is always named after the tree it holds ([`Workspace::refresh`]).
+    ///
+    /// # Errors
+    /// As [`Workspace::refresh`].
+    pub fn refresh(&self, ws: &Workspace, rev: &str) -> Result<crate::Refresh> {
+        let sha = crate::resolve_commit(&self.repo, rev)?;
+        ws.refresh(&self.repo, &sha, &self.snapshot_dir(&sha))
+    }
+
+    /// Remove what is left of workspace `name` when it is no longer a whole workspace (a crash during `destroy`):
+    /// `destroy` refuses such a directory, and `list` reports it as broken.
+    ///
+    /// # Errors
+    /// If it is a whole workspace (use `destroy`), or it cannot be removed.
+    pub fn remove_broken(&self, name: &str) -> Result<()> {
+        let dir = self.workspace_dir(name)?;
+        if Workspace::open(&dir, crate::DEFAULT_WORK).check().is_ok() {
+            return Err(Error::Exists { path: dir });
+        }
+        remove(&dir)
     }
 
     /// Create a workspace: named, under this state root, or at a path. On `rev` (default `HEAD`, or `branch` when that
@@ -392,6 +456,35 @@ impl State {
 /// How old an unused snapshot must be before [`State::gc`] removes it: a `create` extracts its snapshot a moment
 /// before the workspace that uses it appears.
 const SNAPSHOT_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Remove a file or a directory tree. An overlay workdir holds a mode-000 directory (made by the namespace's root,
+/// which is this user): its permissions are opened first, so no user namespace is needed.
+pub(crate) fn remove(path: &Path) -> Result<()> {
+    fn open_up(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        if let Ok(entries) = fs::read_dir(dir) {
+            for e in entries.flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    open_up(&e.path());
+                }
+            }
+        }
+    }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if !meta.is_dir() {
+        return Ok(fs::remove_file(path)?);
+    }
+    if fs::remove_dir_all(path).is_err() {
+        open_up(path);
+        fs::remove_dir_all(path).with_context(|| format!("remove {}", path.display()))?;
+    }
+    Ok(())
+}
 
 /// The entries of `dir`; none if it does not exist.
 fn read_dir(dir: &Path) -> Result<Vec<fs::DirEntry>> {

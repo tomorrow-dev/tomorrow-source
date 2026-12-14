@@ -5,14 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::Context;
-use nix::sched::{CloneFlags, unshare};
-use nix::unistd::{getgid, getuid};
 
 use crate::DEFAULT_WORK;
-use crate::error::{Result, ensure};
+use crate::error::{Error, Result, ensure};
 use crate::git::{git, resolve_commit, show, unique};
 use crate::layer::Layer;
-use crate::process::{ROOT, map_ids};
+use crate::state::remove;
 use crate::workspace::Workspace;
 
 /// The build layers of `rev`: those of its configuration ([`tsrc_config::resolve`]), or, without one, those guessed
@@ -92,6 +90,8 @@ pub fn warm(
     let sha = resolve_commit(&repo, rev)?;
     fs::create_dir_all(cache)?;
     let cache = fs::canonicalize(cache)?;
+    // Marks the directory as a warm-build cache: `gc_warm_cache` refuses any other.
+    fs::write(cache.join(CACHE_MARKER), "")?;
     let out = warm_dir(&repo, &sha, layer, &cache)?;
     let key = out.file_name().and_then(OsStr::to_str).and_then(|n| n.rsplit('-').next()).unwrap_or_default().to_owned();
     if out.is_dir() {
@@ -102,6 +102,8 @@ pub fn warm(
     // Unique per thread too: `.seed-<pid>-<key>-<n>`, the pid for `gc`.
     let seed = cache.join(format!(".seed-{}-{key}-{}", std::process::id(), unique()));
     let ws = Workspace::create(&repo, &sha, snapshot, &seed, Path::new(DEFAULT_WORK))?;
+    // Recorded like any workspace made by path: `State::gc` keeps its snapshot however long the build takes.
+    crate::State::of(&repo)?.register_path(&seed)?;
     // `[env]` of a warm build: `${ws}` is `warm` and `${ws_index}` is 0, never a workspace's.
     fs::write(seed.join("name"), "warm\n")?;
     fs::write(seed.join("index"), "0\n")?;
@@ -133,38 +135,48 @@ pub fn warm(
 /// process is gone, and keep only the `keep` most recently used warm builds, plus those in `in_use` (mounted under a
 /// live workspace). Returns what was removed.
 ///
-/// Runs in a user namespace where the real user is root, like [`Workspace::destroy`].
+/// Only a directory `warm` made is cleaned, and only its warm builds: anything else in it stays. It runs in the calling
+/// process, which it leaves as it was.
 ///
 /// # Errors
 /// If the cache cannot be read or an entry cannot be removed.
 pub fn gc_warm_cache(cache: &Path, keep: usize, in_use: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    let (uid, gid) = (getuid(), getgid());
-    unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
-    map_ids((uid, gid), ROOT)?;
+    let cache = fs::canonicalize(cache)?;
+    if !cache.join(CACHE_MARKER).is_file() {
+        return Err(Error::NotAWarmCache { dir: cache });
+    }
+    let in_use: Vec<PathBuf> = in_use.iter().filter_map(|u| fs::canonicalize(u).ok()).collect();
     let mut removed = Vec::new();
     let mut warm = Vec::new();
-    for entry in fs::read_dir(cache)? {
+    for entry in fs::read_dir(&cache)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
         if let Some(rest) = name.strip_prefix(".seed-") {
             let pid = rest.split('-').next().unwrap_or_default();
             if !Path::new("/proc").join(pid).exists() {
-                fs::remove_dir_all(entry.path())?;
-                removed.push(entry.path());
+                remove(&path)?;
+                removed.push(path);
             }
-        } else if entry.file_type()?.is_dir() {
-            let path = entry.path();
-            if !in_use.iter().any(|u| fs::canonicalize(u).is_ok_and(|u| u == path)) {
-                warm.push((entry.metadata()?.modified()?, path));
-            }
+        } else if entry.file_type()?.is_dir() && is_warm_build(&name) && !in_use.contains(&path) {
+            warm.push((entry.metadata()?.modified()?, path));
         }
     }
     warm.sort_by_key(|w| std::cmp::Reverse(w.0));
     for (_, path) in warm.into_iter().skip(keep) {
-        fs::remove_dir_all(&path)?;
+        remove(&path)?;
         removed.push(path);
     }
     Ok(removed)
+}
+
+/// The file `warm` leaves in a warm-build cache.
+const CACHE_MARKER: &str = ".tsrc-warm-cache";
+
+/// Whether `name` is a warm build's: `<dir>-<16 hex digits of its key>`.
+fn is_warm_build(name: &str) -> bool {
+    name.rsplit_once('-')
+        .is_some_and(|(dir, key)| !dir.is_empty() && key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 pub(crate) fn hash(text: &str) -> Result<String> {

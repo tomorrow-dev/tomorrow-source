@@ -40,11 +40,22 @@ pub(crate) const STORE_ENV: &[(&str, &str)] = &[
 /// see the mount at the work path, and every rustc it runs fails with "No such file or directory". An empty
 /// `RUSTC_WRAPPER` overrides `build.rustc-wrapper` from any Cargo config. `TSRC_KEEP_RUSTC_WRAPPER=1` keeps it, for a
 /// wrapper that runs in-process.
+/// Whether `dir` exists (it is made, private, if missing) and belongs to this user.
+pub(crate) fn owned(dir: &Path) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    std::fs::metadata(dir).is_ok_and(|m| m.uid() == getuid().as_raw())
+}
+
 pub(crate) fn with_stores(mut cmd: Command) -> Command {
     let root = cache_root();
-    for (var, dir) in STORE_ENV {
-        if std::env::var_os(var).is_none() {
-            cmd.env(var, root.join(dir));
+    // Only a cache this user owns: one another user made first (a fallback under /tmp) would let them choose the
+    // packages installed here. Without it, the package managers keep their own stores.
+    if owned(&root) {
+        for (var, dir) in STORE_ENV {
+            if std::env::var_os(var).is_none() {
+                cmd.env(var, root.join(dir));
+            }
         }
     }
     if std::env::var_os("TSRC_KEEP_RUSTC_WRAPPER").is_none() {
@@ -80,7 +91,7 @@ pub fn exec<S: AsRef<OsStr>>(
     unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
     map_ids(ROOT, (uid, gid))?;
     let err = with_stores(Command::new(program)).envs(env.iter().cloned()).args(args).exec();
-    Err(anyhow::Error::from(err).context(format!("exec {}", program.as_ref().display())).into())
+    Err(crate::error::exec_error(err, program.as_ref()))
 }
 
 /// The workspace that process `holder` holds at `work`, found from the host through its `.git` file.
