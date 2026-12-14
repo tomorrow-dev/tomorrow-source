@@ -1,7 +1,7 @@
 # Tomorrow Source
 
 Source control for fleets of coding agents. Research preview: architecture, benchmarks, prototypes and a first `tsrc`
-command. Current design: `docs/internal/adr/0003-*.md`. Tracker: `docs/backlog.md`.
+command. Current design: `docs/adr/0003-*.md`. Tracker: `docs/backlog.md`.
 
 ## Commands
 

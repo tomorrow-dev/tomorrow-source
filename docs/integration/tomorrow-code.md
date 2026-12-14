@@ -1,6 +1,6 @@
 # Integrating Tomorrow Source in Tomorrow Code
 
-Status: ready to start, for the owners of Tomorrow Code. Decision: [ADR 0003](../internal/adr/0003-workspaces-and-self-integration.md),
+Status: ready to start, for the owners of Tomorrow Code. Decision: [ADR 0003](../adr/0003-workspaces-and-self-integration.md),
 point 7 (on by default where the machine allows it, silent fallback to Git worktrees, `tsrc integrate` everywhere).
 
 ## Where it plugs in
@@ -38,7 +38,7 @@ So the provider is: `create <name> --branch <b>` → `hold <name> --detach` (pat
 → Bash tool through `tsrc ws exec <name>` → `integrate` → stop the holder → `destroy <name>`.
 
 Named workspaces live in the repository's state root, `<git-common-dir>/tsrc/`
-([ADR 0005](../internal/adr/0005-per-repository-state-root.md)); explicit paths still work in every command. `hold`
+([ADR 0005](../adr/0005-per-repository-state-root.md)); explicit paths still work in every command. `hold`
 and `run` warn on stderr when a layer was warmed for other lockfiles than the workspace's base.
 
 ## Renaming a directory from the base

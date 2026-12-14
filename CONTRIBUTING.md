@@ -26,7 +26,7 @@ and [`uv`](https://docs.astral.sh/uv/) (it runs ShellCheck and Ruff without inst
 | `bench/` | Prototypes and benchmark scripts: the FUSE workspace (`tsrc-fs/`), the universal workspace (`ws.sh`), the agent and merge queue simulator (`sim.py`), the conformance suite. See [bench/README.md](bench/README.md). |
 | `bench/results/` | Raw results (JSON lines) behind each benchmark note. |
 | `docs/benchmarks/` | One note per benchmark: setup, numbers, what they show, limits. |
-| `docs/internal/adr/` | Architecture decision records. The highest number in force is the current design. |
+| `docs/adr/` | Architecture decision records. The highest number in force is the current design. |
 | `docs/spec/` | Specifications meant to outlive this repository, such as the tomorrow-trace provenance format. |
 | `docs/backlog.md` | This repository's tracker. |
 | `scripts/check.sh` | Every check, in one command. |
@@ -53,7 +53,7 @@ and [`uv`](https://docs.astral.sh/uv/) (it runs ShellCheck and Ruff without inst
   pull request that you ran it.
 - For a benchmark: the script, its raw results in `bench/results/`, and a note in `docs/benchmarks/` that states the
   setup, the numbers, what they show and their limits. A single run is reported as such.
-- A decision that outlives the pull request is an ADR in `docs/internal/adr/`.
+- A decision that outlives the pull request is an ADR in `docs/adr/`.
 
 ## License
 
