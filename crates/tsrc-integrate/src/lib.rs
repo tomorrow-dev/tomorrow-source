@@ -66,7 +66,12 @@ impl fmt::Display for Outcome {
 pub fn integrate(dir: &Path) -> Result<Outcome> {
     let root = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?);
     let common = absolute(&root, &git(&root, &["rev-parse", "--git-common-dir"])?);
-    let config = Config::load(&root)?;
+    let in_repo = match fs::read_to_string(root.join("tsrc.toml")) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).context("read tsrc.toml"),
+    };
+    let config = tsrc_config::resolve(in_repo.as_deref(), &common)?.unwrap_or_default();
 
     let lock_file = File::create(common.join("tsrc-integrate.lock"))?;
     let _lock = Flock::lock(lock_file, FlockArg::LockExclusive).map_err(|(_, e)| e).context("take the lock")?;

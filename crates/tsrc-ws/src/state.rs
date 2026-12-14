@@ -193,9 +193,104 @@ impl State {
         Ok(index)
     }
 
+    /// Remember a workspace created by path over a snapshot of this state root, so that [`State::gc`] keeps its
+    /// snapshot.
+    ///
+    /// # Errors
+    /// If the list cannot be written.
+    pub fn register_path(&self, dir: &Path) -> Result<()> {
+        fs::create_dir_all(&self.root)?;
+        let lock = File::create(self.root.join("index.lock"))?;
+        let _lock = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e).context("lock the state root")?;
+        let mut list = OpenOptions::new().create(true).append(true).open(self.root.join("paths"))?;
+        writeln!(list, "{}", fs::canonicalize(dir)?.display())?;
+        Ok(())
+    }
+
+    /// Remove what no workspace uses any more: snapshots that are no workspace's base (and older than a few minutes,
+    /// so that one a `create` just extracted is kept), leftovers of interrupted creations and extractions, and the
+    /// files of dead holders. Returns what was removed.
+    ///
+    /// # Errors
+    /// If the state root cannot be read or an entry cannot be removed.
+    pub fn gc(&self) -> Result<Vec<PathBuf>> {
+        let lock = File::create(self.root.join("index.lock"))?;
+        let _lock = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e).context("lock the state root")?;
+        let mut removed = Vec::new();
+        let mut used = Vec::new();
+        for name in self.names()? {
+            if let Ok(lower) = Workspace::open(self.workspace_dir(&name)?, crate::DEFAULT_WORK).lower() {
+                used.push(lower);
+            }
+        }
+        // Workspaces made by path: keep those that still exist, and their snapshots.
+        let paths = self.root.join("paths");
+        let listed = fs::read_to_string(&paths).unwrap_or_default();
+        let alive: Vec<&str> = listed.lines().filter(|l| Path::new(l).join("lower").is_file()).collect();
+        for dir in &alive {
+            if let Ok(lower) = Workspace::open(dir, crate::DEFAULT_WORK).lower() {
+                used.push(lower);
+            }
+        }
+        if alive.len() != listed.lines().count() {
+            let mut text = String::new();
+            for l in &alive {
+                text.push_str(l);
+                text.push('\n');
+            }
+            fs::write(&paths, text)?;
+        }
+        let recent = std::time::SystemTime::now() - SNAPSHOT_GRACE;
+        for entry in read_dir(&self.root.join("snapshots"))? {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let leftover = name.split_once(".tmp-").is_some_and(|(_, pid)| dead(pid));
+            let unused = !name.contains(".tmp-")
+                && !used.iter().any(|u| fs::canonicalize(&path).is_ok_and(|p| &p == u))
+                && entry.metadata()?.modified()? < recent;
+            if leftover || unused {
+                fs::remove_dir_all(&path).with_context(|| format!("remove {}", path.display()))?;
+                removed.push(path);
+            }
+        }
+        for entry in read_dir(&self.root.join("workspaces"))? {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && name.rsplit_once(".tmp-").is_some_and(|(_, pid)| dead(pid)) {
+                fs::remove_dir_all(entry.path())?;
+                removed.push(entry.path());
+            }
+        }
+        for entry in read_dir(&self.root.join("holders"))? {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if self.holder(&name).is_none() {
+                fs::remove_file(entry.path())?;
+                removed.push(entry.path());
+            }
+        }
+        Ok(removed)
+    }
+
     fn holder_file(&self, name: &str) -> PathBuf {
         self.root.join("holders").join(name)
     }
+}
+
+/// How old an unused snapshot must be before [`State::gc`] removes it: a `create` extracts its snapshot a moment
+/// before the workspace that uses it appears.
+const SNAPSHOT_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The entries of `dir`; none if it does not exist.
+fn read_dir(dir: &Path) -> Result<Vec<fs::DirEntry>> {
+    match fs::read_dir(dir) {
+        Ok(entries) => entries.collect::<std::io::Result<_>>().map_err(Into::into),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("read {}", dir.display())),
+    }
+}
+
+/// Whether the process whose pid is `pid` (as text) is gone.
+fn dead(pid: &str) -> bool {
+    pid.parse::<u32>().is_ok_and(|p| !Path::new(&format!("/proc/{p}")).exists())
 }
 
 /// A workspace name: `[a-z0-9][a-z0-9._-]*`, at most 64 bytes.

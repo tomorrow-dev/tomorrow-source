@@ -125,7 +125,10 @@ impl Workspace {
     pub fn create(repo: &Path, rev: &str, snapshot: &Path, dir: &Path, work: &Path) -> Result<Self> {
         let repo = fs::canonicalize(repo).with_context(|| format!("repository {}", repo.display()))?;
         let sha = git(&repo, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
-        if !snapshot.exists() {
+        if snapshot.exists() {
+            // Marks the snapshot as just used, so that `State::gc` keeps it while this workspace is being made.
+            let _ = File::open(snapshot).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        } else {
             extract_snapshot(&repo, &sha, snapshot)?;
         }
         let snapshot = fs::canonicalize(snapshot)?;
@@ -451,21 +454,14 @@ impl Workspace {
         config.env_for(&name, self.index())
     }
 
-    /// The `tsrc.toml` of the workspace's current commit; defaults if there is none.
+    /// The configuration of the workspace's current commit ([`tsrc_config::resolve`]: `TSRC_CONFIG`, its
+    /// `tsrc.toml`, the user's file for the repository); defaults if there is none.
     ///
     /// # Errors
-    /// If the file exists but does not parse.
+    /// If the chosen file does not parse.
     pub fn config(&self) -> Result<tsrc_config::Config> {
-        let out = Command::new("git")
-            .arg("--git-dir")
-            .arg(self.dir.join("git"))
-            .args(["show", "HEAD:tsrc.toml"])
-            .stderr(Stdio::null())
-            .output()?;
-        if !out.status.success() {
-            return Ok(tsrc_config::Config::default());
-        }
-        tsrc_config::Config::parse(&String::from_utf8_lossy(&out.stdout)).context("tsrc.toml")
+        let in_repo = show(&self.dir.join("git"), "HEAD:tsrc.toml");
+        Ok(tsrc_config::resolve(in_repo.as_deref(), &self.repo()?)?.unwrap_or_default())
     }
 
     /// What a host needs to know about the workspace, without mounting it.
@@ -591,19 +587,31 @@ pub fn resolve(repo: &Path, rev: &str) -> Result<String> {
     git(repo, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])
 }
 
-/// The build layers of `rev`: those of its `tsrc.toml`, or, without one, those guessed from its lockfiles.
+/// The build layers of `rev`: those of its configuration ([`tsrc_config::resolve`]), or, without one, those guessed
+/// from its lockfiles.
 ///
 /// # Errors
-/// If `tsrc.toml` exists at `rev` but does not parse.
+/// If the chosen configuration does not parse.
 pub fn build_layers(repo: &Path, rev: &str) -> Result<tsrc_config::Build> {
-    let git = |args: &[&str]| Command::new("git").arg("--git-dir").arg(repo).args(args).stderr(Stdio::null()).output();
-    let text = git(&["show", &format!("{rev}:tsrc.toml")]).context("read tsrc.toml")?;
-    if text.status.success() {
-        return Ok(tsrc_config::Config::parse(&String::from_utf8_lossy(&text.stdout))?.build);
+    if let Some(config) = tsrc_config::resolve(show(repo, &format!("{rev}:tsrc.toml")).as_deref(), repo)? {
+        return Ok(config.build);
     }
     Ok(tsrc_config::Build::detect(|f| {
-        git(&["cat-file", "-e", &format!("{rev}:{f}")]).is_ok_and(|o| o.status.success())
+        Command::new("git")
+            .arg("--git-dir")
+            .arg(repo)
+            .args(["cat-file", "-e", &format!("{rev}:{f}")])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
     }))
+}
+
+/// The content of `object` (`rev:path`) in the repository whose git dir is `repo`, if it exists.
+fn show(repo: &Path, object: &str) -> Option<String> {
+    let out =
+        Command::new("git").arg("--git-dir").arg(repo).args(["show", object]).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// For each of `layers`, whether its warm build is the one [`warm`] would make for commit `sha`: same layer

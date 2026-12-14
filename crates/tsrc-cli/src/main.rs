@@ -14,6 +14,10 @@ use tsrc_ws::{DEFAULT_WORK, Layer, Refresh, State, Summary, Workspace, check_nam
 #[derive(Parser)]
 #[command(name = "tsrc", version, about = "Source control for fleets of coding agents")]
 struct Cli {
+    /// Use this file instead of the repository's tsrc.toml, before the command: `tsrc --config f.toml ws ...`. Same as
+    /// `TSRC_CONFIG`. Without either, a repository without tsrc.toml uses `~/.config/tsrc/<repo>.toml` if present.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Top,
 }
@@ -158,9 +162,14 @@ enum Ws {
     /// Warm the build layers declared in the repository's tsrc.toml at `rev`, reusing those whose key files did not
     /// change. Prints them in the `TSRC_LAYERS` format, for `tsrc ws run`.
     Warm { repo: PathBuf, rev: String, snapshot: PathBuf, cache: PathBuf },
-    /// Clean a warm-build cache: leftovers of interrupted warm builds, and all but the most recently used builds.
+    /// Clean the repository's state root: snapshots no workspace uses, leftovers of interrupted creations, files of
+    /// dead holders. With a warm-build cache, clean it too: leftovers of interrupted warm builds, and all but the most
+    /// recently used builds.
     Gc {
-        cache: PathBuf,
+        /// A warm-build cache to clean as well.
+        cache: Option<PathBuf>,
+        #[command(flatten)]
+        at: At,
         /// Warm builds to keep.
         #[arg(long, default_value_t = 4)]
         keep: usize,
@@ -313,6 +322,8 @@ fn create(target: &str, rev: Option<String>, branch: Option<&str>, at: &At, snap
     }
     if is_name(target) {
         state.allocate_index(target)?;
+    } else {
+        state.register_path(&ws.dir)?;
     }
     // Stat every file once inside the workspace, so `git status` starts from a clean, fast index.
     Command::new(std::env::current_exe()?)
@@ -501,6 +512,19 @@ fn list(at: &At, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Run this `tsrc` again without `--config`, with `TSRC_CONFIG` naming the file: every `tsrc` it starts sees it too.
+fn with_config(file: &Path) -> Result<ExitCode> {
+    let file = std::fs::canonicalize(file).with_context(|| format!("--config {}", file.display()))?;
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next().unwrap_or_default();
+    // `--config` comes before the command: as `--config FILE` or `--config=FILE`.
+    if first == "--config" {
+        args.next();
+    }
+    let err = Command::new(std::env::current_exe()?).args(args).env("TSRC_CONFIG", file).exec();
+    Err(err).context("run tsrc again with TSRC_CONFIG")
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
@@ -512,6 +536,9 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Some(file) = &cli.config {
+        return with_config(file);
+    }
     let ws = match cli.command {
         Top::Ws(ws) => ws,
         Top::Log { dir, n } => {
@@ -526,6 +553,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return Ok(if outcome.is_integrated() { ExitCode::SUCCESS } else { ExitCode::from(1) });
         }
     };
+    ws_command(ws)
+}
+
+fn ws_command(ws: Ws) -> Result<ExitCode> {
     match ws {
         Ws::Create { target, rev, branch, repo, snapshot } => {
             create(&target, rev, branch.as_deref(), &At { repo }, snapshot)?;
@@ -570,8 +601,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", layers.join(" "));
             Ok(ExitCode::SUCCESS)
         }
-        Ws::Gc { cache, keep } => {
-            for p in tsrc_ws::gc(&cache, keep)? {
+        Ws::Gc { cache, at, keep } => {
+            // Outside a repository, with only a cache to clean, there is no state root to clean.
+            let state = if at.repo.is_none() && cache.is_some() { at.state().ok() } else { Some(at.state()?) };
+            let mut removed = state.map(|s| s.gc()).transpose()?.unwrap_or_default();
+            if let Some(cache) = cache {
+                removed.extend(tsrc_ws::gc(&cache, keep)?);
+            }
+            for p in removed {
                 println!("removed {}", p.display());
             }
             Ok(ExitCode::SUCCESS)

@@ -119,14 +119,16 @@ tsrc ws exec    agent-1 -- cargo test   # inside the held workspace and its budg
 tsrc ws list                      # branch, commits ahead, changed files, holder, layers fresh or stale (--json)
 tsrc ws status  agent-1           # the same for one workspace, with its changed paths
 tsrc ws destroy agent-1           # refused while held
-tsrc ws gc      /tmp/warm --keep 4   # leftovers of interrupted warm builds, least recently used warm builds
+tsrc ws gc      /tmp/warm --keep 4   # unused snapshots, dead holders, leftovers; least recently used warm builds
 
 # In any checkout (workspace, Git worktree, clone): lock, rebase, verify, move main
 tsrc integrate    # exit 1 with instructions on a conflict or a failing verification
 tsrc log -n 20    # what every integration did: one JSON line each, shared by every checkout
 ```
 
-`tsrc.toml`, at the root of the repository, tells `tsrc integrate` what to do:
+`tsrc.toml`, at the root of the repository, tells `tsrc` what to do. For a repository that does not commit one,
+`~/.config/tsrc/<repo>.toml` (`<repo>`: the last part of its `origin` URL) plays its part; `tsrc --config <file>` or
+`TSRC_CONFIG` overrides both.
 
 ```toml
 [integrate]

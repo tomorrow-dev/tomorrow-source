@@ -41,12 +41,14 @@ they run through a subscription via the agent's CLI, never through an API key.
     `[admission] heavy` at a word boundary, waits for one of `slots` `flock` slots (default: a quarter of the cores)
     and then for `min_available` memory (default 4G). Replaces the `until MemAvailable > 4 GB` loops of agent
     briefs.
-14. **Snapshot and holder garbage collection** (lot C): `tsrc ws gc` also removes the snapshots no workspace
-    uses and the files of dead holders, under the state root. Seen: 15 `snap-*` left in one host directory, disk at
-    89%.
-15. **Configuration outside the repository** (lot C): `--config` > the repository's `tsrc.toml` >
-    `~/.config/tsrc/<repo>.toml`, the last one only for repositories that do not (yet) commit `tsrc.toml`. Seen: the
-    file lived on an unmerged local branch that had to be rebased before every `warm`.
+14. **Snapshot and holder garbage collection**: **done** (lot C, 2026-12-14). `tsrc ws gc` cleans the state
+    root: snapshots that are no workspace's base (named, or created by path and recorded) and older than 10 minutes,
+    leftovers of interrupted creations and extractions, files of dead holders; with a cache, the warm builds as
+    before. Seen first: 15 `snap-*` left in one host directory, disk at 89%.
+15. **Configuration outside the repository**: **done** (lot C). `tsrc --config <file>` or `TSRC_CONFIG` > the
+    repository's `tsrc.toml` > `$XDG_CONFIG_HOME/tsrc/<repo>.toml` (`<repo>`: the last part of the `origin` URL, else
+    the directory), for every reader: `integrate`, `warm`, `run`, `exec`, `list`. Seen first: the file lived on an
+    unmerged local branch that had to be rebased before every `warm`.
 16. **Pull-request mode for `integrate`** (lot D, ADR first): for repositories that land through PRs, rebase
     on the target, verify, push, and record the verified head SHA; a merge helper refuses when the PR head is no
     longer that SHA, and cleans the workspace only once the forge reports the PR merged. GitHub through `gh` only.

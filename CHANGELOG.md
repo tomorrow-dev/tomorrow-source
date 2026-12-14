@@ -67,6 +67,10 @@ All notable changes to this project are documented in this file. The format foll
 - `[env]` in `tsrc.toml`: per-workspace variables in `run`, `exec` and `warm`, with `${ws}` and `${ws_index}`.
 - `[admission]` in `tsrc.toml` and `tsrc ws exec --heavy`: heavy commands wait for a machine-wide slot and for free
   memory before they start.
+- `tsrc ws gc` cleans the repository's state root: unused snapshots, leftovers of interrupted creations, files of
+  dead holders; the warm-build cache becomes optional.
+- Configuration outside the repository: `tsrc --config <file>` or `TSRC_CONFIG`, then the repository's `tsrc.toml`,
+  then `~/.config/tsrc/<repo>.toml`.
 ### Changed
 
 - `tsrc ws create <target> [rev] --repo <git-dir> --snapshot <dir>` replaces `tsrc ws create <repo> <rev> <snapshot>
