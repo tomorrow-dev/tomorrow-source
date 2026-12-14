@@ -14,6 +14,7 @@ Usage: real_agents_build.py --mode git-sccache|ws-layers [--project fd|tmrw] [--
                              [--out results.jsonl]
 Environment: TSRC_AGENT_CMD (default: claude), the CLI used to run an agent.
 """
+
 import argparse
 import json
 import os
@@ -27,29 +28,56 @@ HERE = Path(__file__).resolve().parent
 WORK = "/tmp/tsrc-work"
 # fd: a medium Rust project (bench 0012). tmrw: Tomorrow Code, a Cargo workspace of 19 crates, from a frozen mirror.
 PROJECTS = {
-    "fd": {"root": Path("/tmp/tsrc-rs"), "upstream": "https://github.com/sharkdp/fd", "test": "cargo test -q",
-           "file": "src/filesystem.rs", "about": "fd, a Rust command-line tool"},
-    "tmrw": {"root": Path("/tmp/tsrc-tmrw"), "upstream": "/tmp/tsrc-src.git",
-             "test": "cargo test -q -p tmrw-policy --lib", "file": "crates/tmrw-policy/src/path.rs",
-             "about": "Tomorrow Code, a Rust workspace of many crates"},
+    "fd": {
+        "root": Path("/tmp/tsrc-rs"),
+        "upstream": "https://github.com/sharkdp/fd",
+        "test": "cargo test -q",
+        "file": "src/filesystem.rs",
+        "about": "fd, a Rust command-line tool",
+    },
+    "tmrw": {
+        "root": Path("/tmp/tsrc-tmrw"),
+        "upstream": "/tmp/tsrc-src.git",
+        "test": "cargo test -q -p tmrw-policy --lib",
+        "file": "crates/tmrw-policy/src/path.rs",
+        "about": "Tomorrow Code, a Rust workspace of many crates",
+    },
 }
 
 TASKS = [
-    ("path_depth", "pub fn path_depth(path: &Path) -> usize: the number of normal components (ignore `.`, root and "
-                   "prefixes; `..` counts as a component)."),
-    ("has_hidden_component", "pub fn has_hidden_component(path: &Path) -> bool: true if any normal component starts "
-                             "with a dot."),
-    ("common_prefix", "pub fn common_prefix(a: &Path, b: &Path) -> PathBuf: the longest shared leading sequence of "
-                      "components."),
-    ("extension_lowercase", "pub fn extension_lowercase(path: &Path) -> Option<String>: the extension, lowercased, "
-                            "or None."),
-    ("is_same_or_child", "pub fn is_same_or_child(parent: &Path, child: &Path) -> bool: true if child equals parent "
-                         "or lies under it, comparing components (no filesystem access)."),
-    ("file_stem_string", "pub fn file_stem_string(path: &Path) -> Option<String>: the file stem as an owned String, "
-                         "or None if absent or not valid UTF-8."),
+    (
+        "path_depth",
+        "pub fn path_depth(path: &Path) -> usize: the number of normal components (ignore `.`, root and "
+        "prefixes; `..` counts as a component).",
+    ),
+    (
+        "has_hidden_component",
+        "pub fn has_hidden_component(path: &Path) -> bool: true if any normal component starts with a dot.",
+    ),
+    (
+        "common_prefix",
+        "pub fn common_prefix(a: &Path, b: &Path) -> PathBuf: the longest shared leading sequence of components.",
+    ),
+    (
+        "extension_lowercase",
+        "pub fn extension_lowercase(path: &Path) -> Option<String>: the extension, lowercased, or None.",
+    ),
+    (
+        "is_same_or_child",
+        "pub fn is_same_or_child(parent: &Path, child: &Path) -> bool: true if child equals parent "
+        "or lies under it, comparing components (no filesystem access).",
+    ),
+    (
+        "file_stem_string",
+        "pub fn file_stem_string(path: &Path) -> Option<String>: the file stem as an owned String, "
+        "or None if absent or not valid UTF-8.",
+    ),
     ("to_unix_string", "pub fn to_unix_string(path: &Path) -> String: the path with every separator written as `/`."),
-    ("split_extension", "pub fn split_extension(name: &str) -> (&str, Option<&str>): split at the last dot, except a "
-                        "leading dot (\".bashrc\" has no extension)."),
+    (
+        "split_extension",
+        "pub fn split_extension(name: &str) -> (&str, Option<&str>): split at the last dot, except a "
+        'leading dot (".bashrc" has no extension).',
+    ),
 ]
 
 PROMPT = """You are working on {about}, in the current directory.
@@ -92,15 +120,30 @@ def sh(cmd, cwd=None, check=True, env=None):
 def agent_cmd(prompt, model, max_turns, integrate):
     base = os.environ.get("TSRC_AGENT_CMD", "claude").split()
     allowed = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(git:*)", "Bash(cargo:*)", f"Bash({integrate}:*)"]
-    return base + ["-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "default",
-                   "--allowedTools", *allowed, "--max-turns", str(max_turns)]
+    return base + [
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        "--model",
+        model,
+        "--permission-mode",
+        "default",
+        "--allowedTools",
+        *allowed,
+        "--max-turns",
+        str(max_turns),
+    ]
 
 
 def parse_usage(stdout):
     try:
         d = json.loads(stdout.strip().splitlines()[-1])
-        return {"cost": d.get("total_cost_usd") or 0, "turns": d.get("num_turns") or 0,
-                "error": bool(d.get("is_error"))}
+        return {
+            "cost": d.get("total_cost_usd") or 0,
+            "turns": d.get("num_turns") or 0,
+            "error": bool(d.get("is_error")),
+        }
     except (ValueError, IndexError):
         return {"cost": 0, "turns": 0, "error": True}
 
@@ -116,8 +159,11 @@ def main():
     ap.add_argument("--max-attempts", type=int, default=2)
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--timeout-min", type=int, default=120)
-    ap.add_argument("--tsrc", help="path to the tsrc binary: use `tsrc ws` and `tsrc integrate` instead of the "
-                    "ws.sh prototype and the integration script")
+    ap.add_argument(
+        "--tsrc",
+        help="path to the tsrc binary: use `tsrc ws` and `tsrc integrate` instead of the "
+        "ws.sh prototype and the integration script",
+    )
     ap.add_argument("--out")
     a = ap.parse_args()
     proj = PROJECTS[a.project]
@@ -140,8 +186,10 @@ def main():
         # as in the script, so both integrations merge the same way.
         ws_cmd, integrate = [a.tsrc, "ws"], f"{a.tsrc} integrate"
         (main_wt / "tsrc.toml").write_text(f'[verify]\ncommand = "{TEST}"\n')
-        sh("git add tsrc.toml && git -c user.name=bench -c user.email=bench@localhost commit -qm 'Add tsrc.toml'",
-           cwd=main_wt)
+        sh(
+            "git add tsrc.toml && git -c user.name=bench -c user.email=bench@localhost commit -qm 'Add tsrc.toml'",
+            cwd=main_wt,
+        )
     else:
         ws_cmd, integrate = [str(HERE / "ws.sh")], run / "integrate.sh"
         integrate.write_text(INTEGRATE_SH.format(lock=run / "merge.lock", test=TEST))
@@ -153,9 +201,15 @@ def main():
             return [*ws_cmd, "create", str(ws), base, "--repo", str(repo), "--snapshot", str(snap)]
         return [*ws_cmd, "create", str(repo), base, str(snap), str(ws)]
 
-    env = dict(os.environ, CARGO_BUILD_JOBS=str(a.jobs), CARGO_INCREMENTAL="0",
-               GIT_AUTHOR_NAME="agent", GIT_AUTHOR_EMAIL="agent@localhost",
-               GIT_COMMITTER_NAME="agent", GIT_COMMITTER_EMAIL="agent@localhost")
+    env = dict(
+        os.environ,
+        CARGO_BUILD_JOBS=str(a.jobs),
+        CARGO_INCREMENTAL="0",
+        GIT_AUTHOR_NAME="agent",
+        GIT_AUTHOR_EMAIL="agent@localhost",
+        GIT_COMMITTER_NAME="agent",
+        GIT_COMMITTER_EMAIL="agent@localhost",
+    )
     t_seed = time.monotonic()
     if a.mode == "git-sccache":
         # A private sccache server, warmed by one build: never the machine's shared one.
@@ -176,11 +230,19 @@ def main():
     seed_s = time.monotonic() - t_seed
 
     todo = queue.Queue()
-    for name, spec in TASKS[:a.tasks]:
+    for name, spec in TASKS[: a.tasks]:
         todo.put({"name": name, "spec": spec, "attempts": 0})
     lk, snap_lock, done = threading.Lock(), threading.Lock(), threading.Event()
-    stats = {"sessions": 0, "cost": 0.0, "turns": 0, "errors": 0, "integrated": [], "dropped": [], "requeued": 0,
-             "harness_errors": []}
+    stats = {
+        "sessions": 0,
+        "cost": 0.0,
+        "turns": 0,
+        "errors": 0,
+        "integrated": [],
+        "dropped": [],
+        "requeued": 0,
+        "harness_errors": [],
+    }
 
     def settle(t, ok):
         with lk:
@@ -194,13 +256,26 @@ def main():
 
     def attempt(t):
         t["attempts"] += 1
-        prompt = PROMPT.format(about=proj["about"], file=FILE, spec=t["spec"], test=TEST, name=t["name"],
-                               integrate=integrate)
+        prompt = PROMPT.format(
+            about=proj["about"], file=FILE, spec=t["spec"], test=TEST, name=t["name"], integrate=integrate
+        )
         cmd = agent_cmd(prompt, a.model, a.max_turns, integrate)
         if a.mode == "git-sccache":
             wt = run / f"wt-{t['name']}-{t['attempts']}"
-            sh(["git", "-C", str(repo), "worktree", "add", "-q", "-b", f"agent/{t['name']}-{t['attempts']}",
-                str(wt), "main"])
+            sh(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    f"agent/{t['name']}-{t['attempts']}",
+                    str(wt),
+                    "main",
+                ]
+            )
             r = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, env=env)
         else:
             base = sh(["git", "-C", str(repo), "rev-parse", "main"]).stdout.strip()
@@ -249,18 +324,38 @@ def main():
     done.wait(timeout=a.timeout_min * 60)
     wall = time.monotonic() - t0
     sh("git reset -q --hard main", cwd=main_wt, check=False)
-    final_ok = sh(TEST, cwd=main_wt, env={**env, "CARGO_TARGET_DIR": str(run / "final-target"),
-                                         "RUSTC_WRAPPER": ""}, check=False).returncode == 0
+    final_ok = (
+        sh(
+            TEST,
+            cwd=main_wt,
+            env={**env, "CARGO_TARGET_DIR": str(run / "final-target"), "RUSTC_WRAPPER": ""},
+            check=False,
+        ).returncode
+        == 0
+    )
     if a.mode == "git-sccache":
         sh(["sccache", "--stop-server"], env=env, check=False)
     disk = sh(f"du -sm {run} | cut -f1", check=False).stdout.strip()
-    res = {"project": a.project, "mode": a.mode, "impl": "tsrc" if a.tsrc else "prototype",
-           "agents": a.agents, "tasks": a.tasks, "model": a.model,
-           "seed_min": round(seed_s / 60, 1),
-           "wall_min": round(wall / 60, 1), "integrated": len(stats["integrated"]), "dropped": stats["dropped"],
-           "sessions": stats["sessions"], "requeued": stats["requeued"], "agent_errors": stats["errors"],
-           "turns": stats["turns"], "cost_usd_equiv": round(stats["cost"], 2), "final_main_tests_pass": final_ok,
-           "disk_mb": disk, "harness_errors": stats["harness_errors"]}
+    res = {
+        "project": a.project,
+        "mode": a.mode,
+        "impl": "tsrc" if a.tsrc else "prototype",
+        "agents": a.agents,
+        "tasks": a.tasks,
+        "model": a.model,
+        "seed_min": round(seed_s / 60, 1),
+        "wall_min": round(wall / 60, 1),
+        "integrated": len(stats["integrated"]),
+        "dropped": stats["dropped"],
+        "sessions": stats["sessions"],
+        "requeued": stats["requeued"],
+        "agent_errors": stats["errors"],
+        "turns": stats["turns"],
+        "cost_usd_equiv": round(stats["cost"], 2),
+        "final_main_tests_pass": final_ok,
+        "disk_mb": disk,
+        "harness_errors": stats["harness_errors"],
+    }
     print(json.dumps(res))
     if a.out:
         with open(a.out, "a") as f:

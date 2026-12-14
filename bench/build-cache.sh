@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Bench 1c — N agents qui compilent en même temps, chacun dans son espace overlayfs.
-# Modes :
-#   separate  un dossier target par agent, sans cache (chacun recompile tout)
-#   sccache   un dossier target par agent + sccache partagé
-#   shared    un seul dossier target pour tous (le verrou de cargo sérialise)
-# Usage : bench/build-cache.sh [N] [crate]   (défaut : 4 tmrw-core). Priorité minimale.
+# Bench 1c: N agents build at the same time, each in its own overlayfs workspace.
+# Modes:
+#   separate  one target directory per agent, no cache (each one rebuilds everything)
+#   sccache   one target directory per agent, plus a shared sccache
+#   shared    a single target directory for all (cargo's lock serializes them)
+# Usage: bench/build-cache.sh [N] [crate]   (default: 4 tmrw-core). Minimum priority.
 set -euo pipefail
 N=${1:-4}; CRATE=${2:-tmrw-core}; JOBS=${JOBS:-2}
 SRC=${SRC:-/tmp/tsrc-src.git}; W=/tmp/tsrc-build; OUT=${OUT:-/tmp/tsrc-build.jsonl}
@@ -12,8 +12,8 @@ SRC=${SRC:-/tmp/tsrc-src.git}; W=/tmp/tsrc-build; OUT=${OUT:-/tmp/tsrc-build.jso
 unshare -r rm -rf "$W"; mkdir -p "$W/base"
 git -C "$SRC" archive HEAD | tar -x -C "$W/base"
 
-# Vague 1 : tout est froid. Vague 2 : de nouveaux agents (dossiers target neufs pour separate et
-# sccache), alors que le cache sccache et le dossier target partagé sont chauds.
+# Wave 1: everything is cold. Wave 2: new agents (fresh target directories for separate and
+# sccache), while the sccache cache and the shared target directory are warm.
 run_mode() {
   local mode=$1 wave=$2; local root="$W/$mode"; mkdir -p "$root"
   if [ "$wave" = 2 ]; then
@@ -26,7 +26,7 @@ run_mode() {
   for i in $(seq 1 "$N"); do
     local ws="$root/ws$i"; mkdir -p "$ws"/{u,w,m}
     local target="$root/target$i"; [ "$mode" = shared ] && target="$root/target"
-    # ~/.cargo/config.toml impose sccache : RUSTC_WRAPPER vide le désactive.
+    # ~/.cargo/config.toml forces sccache: an empty RUSTC_WRAPPER disables it.
     local wrap="RUSTC_WRAPPER="; [ "$mode" = sccache ] && wrap="RUSTC_WRAPPER=sccache"
     ( /usr/bin/time -f "%e %U %S %M" -o "$root/time$i" nice -n19 ionice -c3 unshare -rm sh -c "
         mount -t overlay o -o lowerdir=$W/base,upperdir=$ws/u,workdir=$ws/w,userxattr,volatile $ws/m &&

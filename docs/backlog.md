@@ -64,13 +64,52 @@ Lot E, in progress while lots A to D land.
   runners restrict.
 - **Changelog**: kept current in every pull request (Keep a Changelog, `[Unreleased]`).
 - **Names**: only public projects are named in the repository; others are described ("a Rust and Expo monorepo").
-- **v0.1.0**: after lot C, a tag and a GitHub release with static Linux x86_64 binaries (musl) of `tsrc` and
+- **v0.1.0**: after lot C and the audit lots F1 to F5 below, a tag and a GitHub release with static Linux x86_64 binaries (musl) of `tsrc` and
   `tsrc-fs` and their SHA-256, built on a machine of ours; `cargo install --git` at the tag for the others. The
   changelog's `[Unreleased]` becomes `[0.1.0]`. Hosts pin that tag (integration guide, "Before shipping"). crates.io
   once the crates' API is stable.
 - **Layout**: ADRs in `docs/adr/` (were `docs/internal/adr/`), an Install section in the README. **Done** 2026-12-14.
 - **Repository visibility**: public once v0.1.0 is out and the final checklist is approved; history checked with
   gitleaks (62 commits, no leak, 2026-12-14).
+
+### Audit before v0.1.0 (2026-12-14)
+
+A fresh-context review of the crates and `tsrc-fs`: the style passes (clippy pedantic, no `unsafe`, flock liveness,
+atomic create), the behaviour does not yet. Five defects were reproduced. All of F1 to F5 lands before the tag;
+the nice-to-haves go to 0.2.
+
+- **F1, data safety**: snapshots made with `git archive` drop `export-ignore` files and rewrite `export-subst` ones,
+  so agents start on a dirty tree (extract from the tree instead); `refresh` parses paths without `-z` (misses
+  overlaps and corrupts the index on non-ASCII paths, one argv for every path), detaches a branch workspace (move the
+  branch instead), and resolves `rev` twice (a snapshot named after one commit can hold another); `destroy`, `switch`,
+  `refresh` and `status` accept any directory (`destroy ~/src/app` deletes it): check it is a workspace; the package
+  stores and admission slots live in shared `/tmp` paths another user can take over (per-user directories); `tsrc
+  --help` shows `integrate`'s text on `log`; `sam-claude` (a personal wrapper) is the default agent command of the
+  real-agent benches.
+- **F2, robustness**: two `create --branch` at once can attach the same branch (one lock across check and attach);
+  `run` and path workspaces record no holder, so `destroy`, `switch` and `refresh` go ahead under a live agent (`run`
+  takes a shared lock, mutations an exclusive one; `switch` writes `backend` crash-safely); `gc` can delete a snapshot
+  or warm build still mounted after a `refresh` (record what each mount uses); a holder whose pid is not written yet
+  reads as dead; `gc` fails in a repository without a state root; temporary names keyed on the pid collide between
+  threads of one host (`tempfile`); `TSRC_SCOPED` and `TSRC_ADMITTED` leak into agents' commands and disable nested
+  limits; admission waits forever when the threshold exceeds the machine's memory; `integrate` reads its policy from
+  the agent's commit (read `tsrc.toml` from the target, add a verification timeout, report a lost compare-and-swap
+  as an outcome); `Layer` accepts `..`.
+- **F3, FUSE backend, experimental**: `rmdir` and `unlink` remove non-empty directories (return `ENOTEMPTY`,
+  `EISDIR`, `ENOTDIR`); servers outlive their parent (unmount when it dies, kill and wait on every error path); no
+  panic on a failed mount; English comments. `tsrc ws switch` is documented as experimental; `forget` and rename flags
+  go to 0.2.
+- **F4, the API hosts pin**: typed errors per crate (`thiserror`); `#[non_exhaustive]` and private fields with
+  accessors; newtypes instead of `nix` lock types; `State::create(name, rev, branch)` with the branch check, index
+  and path registration now in the CLI; `Workspace::command` with `[env]`; `warm` without the CLI binary; no hidden
+  environment inputs or stderr output in the libraries; one name per idea (`resolve`, `gc`, `run`/`run_env`), no dead
+  `Config::load`; `tsrc-ws` and the CLI split into modules; one JSON encoder (`serde_json`); exit code 125 for tsrc's
+  own errors and 128+N for signals; `warm` follows the state root and `--repo`; `tsrc ws stop <name>`; context on
+  missing `systemd-run`; ADR 0004 and 0005 corrected.
+- **F5, tests in the gate**: mounted end-to-end tests of `create`, `run`, `hold`, `exec`, `destroy`, `switch`, budget,
+  admission and `--detach` (skipped, and said so, without user namespaces or `systemd --user`); CLI tests (help, exit
+  codes, `--config`, `gc` in a fresh repository); `export-ignore`, non-ASCII refresh and branch refresh as
+  regressions; the conformance suite on overlayfs and FUSE in `scripts/check.sh`.
 
 ## Build
 

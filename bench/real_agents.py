@@ -12,6 +12,7 @@ N agents (Claude Code in headless mode) work through the same task list on more-
 Usage: real_agents.py --mode git|tsrc [--agents N] [--tasks K] [--model sonnet] [--out results.jsonl]
 Environment: TSRC_AGENT_CMD (default: claude), the CLI used to run an agent.
 """
+
 import argparse
 import json
 import os
@@ -29,19 +30,37 @@ TEST = f"PYTHONPATH=. {PY} -m pytest -q -x tests"
 
 TASKS = [
     ("every_other", "every_other(iterable, start=0): yield every second item, starting at index `start` (0 or 1)."),
-    ("pad_to_multiple", "pad_to_multiple(iterable, n, fillvalue=None): yield the items, then `fillvalue` until "
-                        "the total count is a multiple of n (n >= 1, ValueError otherwise)."),
-    ("dedupe_by", "dedupe_by(iterable, key): yield items whose key(item) has not been seen before, keeping the "
-                  "first occurrence (keys may be unhashable: fall back to a list)."),
-    ("split_every_nth", "split_every_nth(iterable, n): yield lists, starting a new list after every n-th item; "
-                        "the last list may be shorter; ValueError if n < 1."),
+    (
+        "pad_to_multiple",
+        "pad_to_multiple(iterable, n, fillvalue=None): yield the items, then `fillvalue` until "
+        "the total count is a multiple of n (n >= 1, ValueError otherwise).",
+    ),
+    (
+        "dedupe_by",
+        "dedupe_by(iterable, key): yield items whose key(item) has not been seen before, keeping the "
+        "first occurrence (keys may be unhashable: fall back to a list).",
+    ),
+    (
+        "split_every_nth",
+        "split_every_nth(iterable, n): yield lists, starting a new list after every n-th item; "
+        "the last list may be shorter; ValueError if n < 1.",
+    ),
     ("alternating_sum", "alternating_sum(iterable): return a0 - a1 + a2 - a3 + ... (0 for an empty iterable)."),
-    ("take_until", "take_until(predicate, iterable): yield items up to and including the first item for which "
-                   "predicate is true, then stop."),
-    ("first_duplicate", "first_duplicate(iterable, default=None, key=None): return the first item whose "
-                        "key has already been seen, or `default` if there is none."),
-    ("cumulative_product", "cumulative_product(iterable, initial=None): yield running products, like "
-                           "itertools.accumulate with multiplication; if initial is given, yield it first."),
+    (
+        "take_until",
+        "take_until(predicate, iterable): yield items up to and including the first item for which "
+        "predicate is true, then stop.",
+    ),
+    (
+        "first_duplicate",
+        "first_duplicate(iterable, default=None, key=None): return the first item whose "
+        "key has already been seen, or `default` if there is none.",
+    ),
+    (
+        "cumulative_product",
+        "cumulative_product(iterable, initial=None): yield running products, like "
+        "itertools.accumulate with multiplication; if initial is given, yield it first.",
+    ),
 ]
 
 PROMPT = """You are working on the Python library more-itertools, in the current directory.
@@ -124,8 +143,11 @@ def setup(run):
     sh(["git", "-C", str(run / "repo.git"), "branch", "-f", "main", "HEAD"])
     work = run / "main"
     sh(["git", "-C", str(run / "repo.git"), "worktree", "add", "-q", str(work), "main"])
-    sh("git rm -q AGENTS.md && git -c user.name=bench -c user.email=bench@localhost commit -qm 'bench: base'",
-       cwd=work, check=False)
+    sh(
+        "git rm -q AGENTS.md && git -c user.name=bench -c user.email=bench@localhost commit -qm 'bench: base'",
+        cwd=work,
+        check=False,
+    )
     return work
 
 
@@ -136,15 +158,31 @@ def agent_cmd(prompt, model, max_turns, integrate=None):
     allowed = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(git:*)", f"Bash(PYTHONPATH=. {PY}:*)"]
     if integrate:
         allowed.append(f"Bash({integrate}:*)")
-    return base + ["-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "default",
-                   "--allowedTools", *allowed, "--max-turns", str(max_turns)]
+    return base + [
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        "--model",
+        model,
+        "--permission-mode",
+        "default",
+        "--allowedTools",
+        *allowed,
+        "--max-turns",
+        str(max_turns),
+    ]
 
 
 def parse_usage(stdout):
     try:
         d = json.loads(stdout.strip().splitlines()[-1])
-        return {"cost": d.get("total_cost_usd") or 0, "turns": d.get("num_turns") or 0,
-                "error": bool(d.get("is_error")), "api_ms": d.get("duration_api_ms") or 0}
+        return {
+            "cost": d.get("total_cost_usd") or 0,
+            "turns": d.get("num_turns") or 0,
+            "error": bool(d.get("is_error")),
+            "api_ms": d.get("duration_api_ms") or 0,
+        }
     except (ValueError, IndexError):
         return {"cost": 0, "turns": 0, "error": True, "api_ms": 0}
 
@@ -177,17 +215,30 @@ def main():
     sync = run / "sync.sh"
     sync.write_text(SYNC_SH.format(test=TEST))
     sync.chmod(0o755)
-    env_git = {"GIT_AUTHOR_NAME": "agent", "GIT_AUTHOR_EMAIL": "agent@localhost",
-               "GIT_COMMITTER_NAME": "agent", "GIT_COMMITTER_EMAIL": "agent@localhost"}
+    env_git = {
+        "GIT_AUTHOR_NAME": "agent",
+        "GIT_AUTHOR_EMAIL": "agent@localhost",
+        "GIT_COMMITTER_NAME": "agent",
+        "GIT_COMMITTER_EMAIL": "agent@localhost",
+    }
     os.environ.update(env_git)
 
     todo = queue.Queue()
-    for name, spec in TASKS[:a.tasks]:
+    for name, spec in TASKS[: a.tasks]:
         todo.put({"name": name, "spec": spec, "attempts": 0, "retry": None})
     submitted = queue.Queue()
     lock_stats = threading.Lock()
-    stats = {"sessions": 0, "cost": 0.0, "turns": 0, "errors": 0, "integrated": [], "dropped": [],
-             "requeued": 0, "batches": [], "queue_test_s": 0.0}
+    stats = {
+        "sessions": 0,
+        "cost": 0.0,
+        "turns": 0,
+        "errors": 0,
+        "integrated": [],
+        "dropped": [],
+        "requeued": 0,
+        "batches": [],
+        "queue_test_s": 0.0,
+    }
     done = threading.Event()
     snap_lock = threading.Lock()
 
@@ -231,14 +282,35 @@ def main():
             t["attempts"] += 1
             if a.mode == "git":
                 wt = run / f"wt-{t['name']}-{t['attempts']}"
-                sh(["git", "-C", str(repo), "worktree", "add", "-q", "-b", f"agent/{t['name']}-{t['attempts']}",
-                    str(wt), "main"])
+                sh(
+                    [
+                        "git",
+                        "-C",
+                        str(repo),
+                        "worktree",
+                        "add",
+                        "-q",
+                        "-b",
+                        f"agent/{t['name']}-{t['attempts']}",
+                        str(wt),
+                        "main",
+                    ]
+                )
                 finish = FINISH_GIT.format(name=t["name"], integrate=integrate)
-                run_agent(agent_cmd(PROMPT.format(spec=t["spec"], test=TEST, finish=finish), a.model,
-                                    a.max_turns, integrate=integrate), cwd=wt)
+                run_agent(
+                    agent_cmd(
+                        PROMPT.format(spec=t["spec"], test=TEST, finish=finish),
+                        a.model,
+                        a.max_turns,
+                        integrate=integrate,
+                    ),
+                    cwd=wt,
+                )
                 # Integrated if main now contains the agent's last commit.
-                ok = sh(["git", "merge-base", "--is-ancestor", "HEAD", "main"], cwd=wt, check=False).returncode == 0 \
+                ok = (
+                    sh(["git", "merge-base", "--is-ancestor", "HEAD", "main"], cwd=wt, check=False).returncode == 0
                     and head(wt) != sh(["git", "rev-parse", "main@{1}"], cwd=wt, check=False).stdout.strip()
+                )
                 ok = ok and t["name"] in sh(["git", "-C", str(repo), "show", "main:more_itertools/more.py"]).stdout
                 if ok:
                     settle(t, True)
@@ -262,8 +334,9 @@ def main():
                 retry = RETRY_TSRC.format(**t["retry"]) if t["retry"] else ""
                 finish = FINISH_TSRC.format(name=t["name"], sync=sync)
                 prompt = PROMPT.format(spec=t["spec"], test=TEST, finish=finish) + retry
-                run_agent([str(HERE / "ws.sh"), "run", str(ws)]
-                          + agent_cmd(prompt, a.model, a.max_turns, integrate=sync))
+                run_agent(
+                    [str(HERE / "ws.sh"), "run", str(ws)] + agent_cmd(prompt, a.model, a.max_turns, integrate=sync)
+                )
                 sha = (ws / "git" / "HEAD").read_text().strip()
                 if sha == base:
                     t["retry"] = None
@@ -344,8 +417,10 @@ def main():
                 applied.append((t, sha))
                 continue
             needs_test = True
-            if sh(["git", "cherry-pick", "--allow-empty", sha], cwd=main_wt, check=False).returncode \
-                    and not union_resolve():
+            if (
+                sh(["git", "cherry-pick", "--allow-empty", sha], cwd=main_wt, check=False).returncode
+                and not union_resolve()
+            ):
                 ok_head = sh("git rev-parse HEAD", cwd=main_wt).stdout.strip()
                 reset(ok_head)
                 send_back(t, sha, "it conflicted with changes integrated meanwhile")
@@ -377,15 +452,27 @@ def main():
     reset("main")
     final_ok = tests_pass()
     mode = "git-union" if (repo / "info" / "attributes").exists() else a.mode
-    res = {"mode": mode, "agents": a.agents, "tasks": a.tasks, "model": a.model,
-           "wall_min": round(wall / 60, 1), "integrated": len(stats["integrated"]), "dropped": stats["dropped"],
-           "integrated_per_hour": round(len(stats["integrated"]) / wall * 3600, 1),
-           "sessions": stats["sessions"], "requeued": stats["requeued"], "agent_errors": stats["errors"],
-           "turns": stats["turns"], "cost_usd_equiv": round(stats["cost"], 2),
-           "final_main_tests_pass": final_ok, "batches": stats["batches"],
-           "queue_test_min": round(stats["queue_test_s"] / 60, 1),
-           "fast_forwards": stats.get("fast_forwards", 0), "union_merges": stats.get("union_merges", 0),
-           "harness_errors": stats.get("harness_errors", [])}
+    res = {
+        "mode": mode,
+        "agents": a.agents,
+        "tasks": a.tasks,
+        "model": a.model,
+        "wall_min": round(wall / 60, 1),
+        "integrated": len(stats["integrated"]),
+        "dropped": stats["dropped"],
+        "integrated_per_hour": round(len(stats["integrated"]) / wall * 3600, 1),
+        "sessions": stats["sessions"],
+        "requeued": stats["requeued"],
+        "agent_errors": stats["errors"],
+        "turns": stats["turns"],
+        "cost_usd_equiv": round(stats["cost"], 2),
+        "final_main_tests_pass": final_ok,
+        "batches": stats["batches"],
+        "queue_test_min": round(stats["queue_test_s"] / 60, 1),
+        "fast_forwards": stats.get("fast_forwards", 0),
+        "union_merges": stats.get("union_merges", 0),
+        "harness_errors": stats.get("harness_errors", []),
+    }
     print(json.dumps(res))
     if a.out:
         with open(a.out, "a") as f:
