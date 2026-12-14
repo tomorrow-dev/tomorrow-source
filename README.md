@@ -134,7 +134,7 @@ return 125.
 `tsrc.toml`, at the root of the repository, tells `tsrc` what to do. `tsrc integrate` reads `[verify]` and `[merge]`
 from the target branch, so an agent's commits cannot weaken the checks its work must pass (only an explicit
 `--config` overrides them), and it refuses a checkout with uncommitted or untracked files, so what is verified is
-what lands. For a repository that does not commit one,
+what lands (ignored files, such as build outputs, stay out of that check). For a repository that does not commit one,
 `~/.config/tsrc/<repo>.toml` (`<repo>`: the last part of its `origin` URL) plays its part; `tsrc --config <file>` or
 `TSRC_CONFIG` overrides both.
 

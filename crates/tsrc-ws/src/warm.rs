@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::Context;
+use nix::fcntl::{Flock, FlockArg};
 
 use crate::DEFAULT_WORK;
 use crate::error::{Error, Result, ensure};
@@ -164,6 +165,12 @@ pub fn gc_warm_cache(cache: &Path, keep: usize, in_use: &[PathBuf]) -> Result<Ve
     }
     warm.sort_by_key(|w| std::cmp::Reverse(w.0));
     for (_, path) in warm.into_iter().skip(keep) {
+        // A mount holds a shared lock on each build it uses: a build that cannot be locked is in use, and stays.
+        let Ok(_unused) =
+            File::open(&path).map_err(drop).and_then(|d| Flock::lock(d, FlockArg::LockExclusiveNonblock).map_err(drop))
+        else {
+            continue;
+        };
         remove(&path)?;
         removed.push(path);
     }

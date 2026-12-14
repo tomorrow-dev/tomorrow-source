@@ -194,13 +194,15 @@ impl Workspace {
     ) -> Result<i32> {
         let (program, args) = cmd.split_first().context("no command to run")?;
         let (uid, gid) = (getuid(), getgid());
-        let (fuse, lock) = self.mount(layers, fuse_binary)?;
+        let (fuse, locks) = self.mount(layers, fuse_binary)?;
         let Some(fuse) = fuse else {
             // Back to the real user, in a nested user namespace: files are created with the user's own ids.
             unshare(CloneFlags::CLONE_NEWUSER).context("unshare nested user namespace")?;
             map_ids(ROOT, (uid, gid))?;
             // The command replaces this process: it inherits the workspace's lock, which lives as long as it does.
-            fcntl(&*lock, FcntlArg::F_SETFD(FdFlag::empty())).context("keep the workspace lock across exec")?;
+            for lock in &locks {
+                fcntl(&**lock, FcntlArg::F_SETFD(FdFlag::empty())).context("keep the mount's locks across exec")?;
+            }
             let err = with_stores(Command::new(program)).envs(env.iter().cloned()).args(args).exec();
             return Err(crate::error::exec_error(err, program.as_ref()));
         };
@@ -218,7 +220,7 @@ impl Workspace {
         }
         umount2(&self.work, MntFlags::MNT_DETACH)?;
         fuse.wait()?;
-        drop(lock);
+        drop(locks);
         Ok(exit_code(status))
     }
 
@@ -252,7 +254,7 @@ impl Workspace {
     }
 
     /// Enter new user and mount namespaces as root and mount the workspace and its layers, at `self.work`.
-    pub(crate) fn mount(&self, layers: &[Layer], fuse_binary: &Path) -> Result<(Option<FuseServer>, Flock<File>)> {
+    pub(crate) fn mount(&self, layers: &[Layer], fuse_binary: &Path) -> Result<(Option<FuseServer>, Vec<Flock<File>>)> {
         self.check()?;
         if self.switching() {
             return Err(Error::InterruptedSwitch { dir: self.dir.clone() });
@@ -260,7 +262,13 @@ impl Workspace {
         if self.dir.join(crate::refresh::REFRESHING).is_file() {
             return Err(Error::InterruptedRefresh { dir: self.dir.clone() });
         }
-        let lock = self.lock_shared()?;
+        let mut locks = vec![self.lock_shared()?];
+        // A shared lock on each warm build for as long as the mount lives: `gc_warm_cache` removes only a build it
+        // can lock exclusively, whichever repository or cache directory it is run for.
+        for l in layers {
+            let dir = File::open(&l.base).with_context(|| format!("open the warm build {}", l.base.display()))?;
+            locks.push(Flock::lock(dir, FlockArg::LockShared).map_err(|(_, e)| e)?);
+        }
         let (uid, gid) = (getuid(), getgid());
         let lower = self.lower()?;
         for l in layers {
@@ -302,7 +310,7 @@ impl Workspace {
             overlay(&l.base, &state.join("u"), &state.join("w"), &target)?;
         }
         std::env::set_current_dir(&self.work)?;
-        Ok((fuse, lock))
+        Ok((fuse, locks))
     }
 
     /// Mount the workspace and keep it mounted until this process is killed, for processes outside it: the host sees
