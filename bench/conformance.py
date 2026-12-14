@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Suite de conformité par comportement (item 1h).
+"""Behaviour conformance suite (item 1h).
 
-Exécutée dans le répertoire courant, qui doit contenir les fixtures de `conformance.sh` (fichiers
-venus de la base). Chaque test exerce un comportement de système de fichiers dont dépendent des
-outils de tous les langages, et rend une valeur comparable. Le pilote compare les sorties obtenues
-dans une copie normale et dans un espace tomorrow-source : toute différence est un défaut.
+Runs in the current directory, which must hold the fixtures of `conformance.sh` (files from the
+base). Each test exercises a filesystem behaviour that tools in every language depend on, and
+returns a comparable value. The driver compares the outputs from a normal copy and from a
+tomorrow-source workspace: any difference is a defect.
 """
 import ctypes
 import fcntl
@@ -25,7 +25,7 @@ R = {}
 def test(fn):
     try:
         R[fn.__name__] = fn()
-    except Exception as e:  # le comportement observé, erreur comprise, est le résultat à comparer
+    except Exception as e:  # the observed behaviour, errors included, is the result to compare
         R[fn.__name__] = f"EXC {type(e).__name__}: {getattr(e, 'errno', '')}"
     return fn
 
@@ -39,7 +39,7 @@ def write_base_file():
 
 @test
 def atomic_replace_base_file():
-    # Écriture atomique (éditeurs, gestionnaires de paquets) : fichier temporaire + rename par-dessus.
+    # Atomic write (editors, package managers): a temporary file, then a rename over the target.
     with open("base/replace.tmp", "w") as f:
         f.write("new\n")
     os.replace("base/replace.tmp", "base/replace.txt")
@@ -48,7 +48,7 @@ def atomic_replace_base_file():
 
 @test
 def rename_base_directory():
-    # Sans redirect_dir, overlayfs renvoie EXDEV : les outils qui appellent rename() sans repli échouent.
+    # Without redirect_dir, overlayfs returns EXDEV: tools that call rename() with no fallback fail.
     os.rename("base/dir", "base/dir-renamed")
     return sorted(os.listdir("base/dir-renamed"))
 
@@ -85,7 +85,7 @@ def hardlink_new_file():
 
 @test
 def inode_stable_after_write():
-    # Les watchers et l'index de git comparent les numéros d'inode.
+    # Watchers and git's index compare inode numbers.
     before = os.stat("base/inode.txt").st_ino
     open("base/inode.txt", "a").write("x\n")
     return os.stat("base/inode.txt").st_ino == before

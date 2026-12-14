@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Benchmark à petite échelle : N espaces de travail via worktrees Git ou via tsrc-fs (FUSE).
-# Usage : bench/run.sh <dépôt-source> [N...]   (défaut : 1 5 10)
+# Small-scale benchmark: N workspaces as Git worktrees or on tsrc-fs (FUSE).
+# Usage: bench/run.sh <source-repo> [N...]   (default: 1 5 10)
 set -euo pipefail
 SRC=$(realpath "$1"); shift
 if [ $# -gt 0 ]; then NS=("$@"); else NS=(1 5 10); fi
@@ -25,8 +25,8 @@ mkdir -p "$W"/{wt,fuse,upper,base}
 git clone -q --local "$SRC" "$W/repo"
 git -C "$W/repo" archive HEAD | tar -x -C "$W/base"
 
-printf '%-6s %-4s %12s %12s %10s %10s\n' mode N 'créa_ms/ws' 'disque/ws' 'scan1_ms' 'scan2_ms'
-# Lecture complète des N espaces en parallèle (un agent par espace).
+printf '%-6s %-4s %12s %12s %10s %10s\n' mode N 'create_ms/ws' 'disk/ws' 'scan1_ms' 'scan2_ms'
+# Full read of the N workspaces in parallel (one agent per workspace).
 scan() { local s0 s1; s0=$(now); for d in "$@"; do (find "$d" -path '*/.git' -prune -o -type f -print0 | xargs -0 cat >/dev/null) & done; wait; s1=$(now); ms $s0 $s1; }
 for N in "${NS[@]}"; do
   # Worktrees Git
@@ -50,8 +50,8 @@ for N in "${NS[@]}"; do
   printf '%-6s %-4s %12s %10sK %10s %10s\n' tsrc "$N" $(( $(ms $t0 $t1) / N )) "$disk" "$a" "$b"
 done
 
-# Build : dépendances compilées une fois (cible partagée), puis cargo check du crate dans chaque mode.
-echo; echo "cargo check -p $CRATE (deps en cache partagé, -j$JOBS)"
+# Build: dependencies compiled once (shared target), then cargo check of the crate in each mode.
+echo; echo "cargo check -p $CRATE (deps in shared cache, -j$JOBS)"
 (cd "$W/base" && nice cargo check -q -j"$JOBS" -p "$CRATE" 2>/dev/null)
 declare -A tot=([wt]=0 [fuse]=0)
 for r in $(seq 1 "${RUNS:-5}"); do
@@ -63,8 +63,8 @@ for r in $(seq 1 "${RUNS:-5}"); do
     m=$(ms $t0 $t1); tot[$mode]=$(( tot[$mode] + m )); echo "run $r $mode: $m ms"
   done
 done
-echo "moyenne wt: $(( tot[wt] / ${RUNS:-5} )) ms, fuse: $(( tot[fuse] / ${RUNS:-5} )) ms"
+echo "average wt: $(( tot[wt] / ${RUNS:-5} )) ms, fuse: $(( tot[fuse] / ${RUNS:-5} )) ms"
 
-# Le changeset de l'agent = sa couche d'écriture.
+# The agent's changeset is its write layer.
 echo '// agent edit' >> "$W/fuse/1-1/crates/$CRATE/src/lib.rs"
-echo; echo "changeset de l'agent fuse/1-1 :"; (cd "$W/upper/1-1" && find . -type f | grep -v '^./target' | head)
+echo; echo "agent changeset fuse/1-1:"; (cd "$W/upper/1-1" && find . -type f | grep -v '^./target' | head)
