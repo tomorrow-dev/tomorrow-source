@@ -110,6 +110,16 @@ the nice-to-haves go to 0.2.
   admission and `--detach` (skipped, and said so, without user namespaces or `systemd --user`); CLI tests (help, exit
   codes, `--config`, `gc` in a fresh repository); `export-ignore`, non-ASCII refresh and branch refresh as
   regressions; the conformance suite on overlayfs and FUSE in `scripts/check.sh`.
+- **G, second review**: **done** (2026-12-14). A second fresh-context review found three items of F1 and F2 half
+  done and reproduced each: a path workspace and a named one could share a branch, `gc --cache` removed the
+  subdirectories of any directory, and one `layer-bases` file per workspace let `gc` remove a warm build under a live
+  holder. Fixed with regression tests: the branch check and `gc` see path workspaces; warm caches carry a marker and
+  only `<dir>-<key>` builds are candidates; each mount records what it uses under its pid. Also: snapshots and
+  workspaces are renamed before removal, `refresh` records its intent and moves the branch first (completed by the
+  next `refresh`, refused by mounts meanwhile), `list` reports a broken entry instead of failing, `integrate` refuses
+  uncommitted or untracked files, `Outcome` and the configuration structs are `#[non_exhaustive]`, exit codes 2 and
+  127 join 125, limits are checked before systemd sees them, `switch_command` for threaded hosts, a cache not owned
+  by the user is never used.
 
 ## Build
 

@@ -26,7 +26,12 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(e) => {
             eprintln!("tsrc: {e:#}");
-            ExitCode::from(TOOL_ERROR)
+            // As a shell does: 127 when the command to run does not exist.
+            if matches!(e.downcast_ref(), Some(tsrc_ws::Error::CommandNotFound { .. })) {
+                ExitCode::from(127)
+            } else {
+                ExitCode::from(TOOL_ERROR)
+            }
         }
     }
 }

@@ -29,6 +29,7 @@ use serde::Deserialize;
 /// `tsrc.toml`, at the root of the repository.
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct Config {
     #[serde(default)]
     pub integrate: IntegrateConfig,
@@ -49,6 +50,7 @@ pub struct Config {
 /// Heavy commands wait for a machine-wide slot and for free memory before they start (`tsrc ws exec`).
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct Admission {
     /// Commands that are heavy wherever they appear in the command line, at the start of a word: `cargo test`,
     /// `jest`. `tsrc ws exec --heavy` marks any command.
@@ -103,6 +105,7 @@ pub fn parse_size(text: &str) -> Result<u64> {
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct IntegrateConfig {
     /// The branch agents integrate into.
     #[serde(default = "default_target")]
@@ -121,6 +124,7 @@ fn default_target() -> String {
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct Verify {
     /// Shell command run at the repository root after the rebase; integration requires it to succeed.
     pub command: Option<String>,
@@ -151,15 +155,14 @@ pub fn parse_duration(text: &str) -> Result<std::time::Duration> {
         Some('h') => (&t[..t.len() - 1], 3600),
         _ => (t, 1),
     };
-    let n: u64 = num
-        .trim()
-        .parse()
-        .map_err(|_| Error::Value { text: text.to_owned(), expected: "a duration such as 90s, 30m or 2h" })?;
-    Ok(std::time::Duration::from_secs(n * unit))
+    let value = || Error::Value { text: text.to_owned(), expected: "a duration such as 90s, 30m or 2h" };
+    let n: u64 = num.trim().parse().map_err(|_| value())?;
+    Ok(std::time::Duration::from_secs(n.checked_mul(unit).ok_or_else(value)?))
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct Merge {
     /// Git patterns of files where both sides of a conflict are kept (Git's `merge=union`): changelogs, lists.
     /// Never source code: union merges duplicate or break it (bench 0012).
@@ -298,6 +301,7 @@ pub fn repo_name(repo: &Path) -> Option<String> {
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct Build {
     /// Build outputs shared warm between workspaces (bench 0006, 0012).
     #[serde(default)]
@@ -307,6 +311,7 @@ pub struct Build {
 /// A build output directory, warmed once and shared read-only under every workspace.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct BuildLayer {
     /// The output directory, relative to the repository root: `target`, `node_modules`, `build`...
     pub dir: String,

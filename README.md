@@ -127,11 +127,14 @@ tsrc integrate    # exit 1 with instructions on a conflict or a failing verifica
 tsrc log -n 20    # what every integration did: one JSON line each, shared by every checkout
 ```
 
-Exit codes: `ws run` and `ws exec` return their command's code (128 + N when signal N killed it); `integrate`
-and `refresh` return 1 when the agent must act; tsrc's own failures return 125.
+Exit codes: `ws run` and `ws exec` return their command's code (128 + N when signal N killed it, 127 when it does
+not exist); `integrate` and `refresh` return 1 when the agent must act; 2 is a usage error; tsrc's own failures
+return 125.
 
 `tsrc.toml`, at the root of the repository, tells `tsrc` what to do. `tsrc integrate` reads `[verify]` and `[merge]`
-from the target branch, so an agent cannot weaken the checks its own work must pass. For a repository that does not commit one,
+from the target branch, so an agent's commits cannot weaken the checks its work must pass (only an explicit
+`--config` overrides them), and it refuses a checkout with uncommitted or untracked files, so what is verified is
+what lands. For a repository that does not commit one,
 `~/.config/tsrc/<repo>.toml` (`<repo>`: the last part of its `origin` URL) plays its part; `tsrc --config <file>` or
 `TSRC_CONFIG` overrides both.
 

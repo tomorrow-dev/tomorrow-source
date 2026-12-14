@@ -93,6 +93,17 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- A path workspace and a named one can no longer check out the same branch; `gc --cache` refuses a directory that is
+  not a warm-build cache and removes only warm builds; `gc` keeps what every live mount uses, not only the last
+  mount's layers.
+- Snapshots and workspaces are moved aside before they are removed, so a crash never leaves a partial one under its
+  name; `tsrc ws list` reports a broken entry, and `tsrc ws destroy` removes it.
+- `tsrc ws refresh` cannot leave a half-moved workspace: it records its intent, moves the branch first, and the next
+  `refresh` completes an interrupted one.
+- `tsrc integrate` refuses a checkout with uncommitted or untracked files (`UNCOMMITTED CHANGES`, exit 1), which the
+  verification would otherwise have seen while the target branch would not get them.
+- Exit codes: 127 when the command does not exist, 125 for invalid `--cpu` or `--memory` and a missing systemd user
+  manager (they came back as the command's code), 2 for a usage error.
 - `tsrc ws hold --detach` no longer leaves the holder on the caller's stderr, which kept a caller reading the
   output to the end (`Command::output`) waiting forever; the holder's messages go to `holder.log` in the workspace.
 - A workspace in use (`run`, `hold`, `exec`) cannot be destroyed, switched or refreshed underneath: mounts take a

@@ -125,8 +125,11 @@ fn a_workspace_from_create_to_destroy() {
         "one checkout per branch"
     );
 
-    // A command's own exit code comes back as is; `[env]` reaches it.
+    // A command's own exit code comes back as is, 127 when it does not exist; bad limits are tsrc's error.
     assert_eq!(repo.run(&["ws", "run", "w1", "sh", "-c", "exit 7"]).status.code(), Some(7));
+    assert_eq!(repo.run(&["ws", "run", "w1", "no-such-command"]).status.code(), Some(127));
+    assert_eq!(repo.run(&["ws", "run", "w1", "--cpu", "abc", "--", "true"]).status.code(), Some(125));
+    assert_eq!(repo.run(&["ws", "no-such-subcommand"]).status.code(), Some(2));
     assert_eq!(repo.ok(&["ws", "run", "w1", "printenv", "TEST_DB"]), "app_w1_1\n");
     repo.ok(&["ws", "run", "w1", "sh", "-c", "echo b > b.txt"]);
     assert!(repo.ok(&["ws", "status", "w1"]).contains("\n  b.txt"));

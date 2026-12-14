@@ -44,6 +44,7 @@ use tsrc_config::Config;
 
 /// What happened, for the agent.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     /// The target branch now points at the agent's work.
     Integrated { target: String, commit: String },
@@ -57,6 +58,9 @@ pub enum Outcome {
     VerifyFailed { command: String, output: String },
     /// The target branch moved outside tsrc during the integration (a push): nothing was changed; run it again.
     TargetMoved { target: String },
+    /// The checkout has changes that are not committed, untracked files included: the verification would run on a
+    /// tree the target would not get.
+    Uncommitted { files: Vec<String> },
 }
 
 impl Outcome {
@@ -79,6 +83,11 @@ impl fmt::Display for Outcome {
                 f,
                 "REBASE CONFLICT in: {}\nResolve each file (keep both sides' intent), `git add` it, \
                  `git rebase --continue`, then run tsrc integrate again.",
+                files.join(", ")
+            ),
+            Self::Uncommitted { files } => write!(
+                f,
+                "UNCOMMITTED CHANGES in: {}\nCommit them (or remove them), then run tsrc integrate again.",
                 files.join(", ")
             ),
             Self::TargetMoved { target } => write!(
@@ -107,7 +116,8 @@ pub fn integrate(dir: &Path, explicit: Option<&Path>) -> Result<Outcome> {
         Err(e) => return Err(e).io("read tsrc.toml"),
     };
     // The agent's checkout only names the target branch; what integrating into it requires (verification, merges) is
-    // read from the target itself, so an agent cannot weaken the checks its own work must pass.
+    // read from the target itself, so an agent's commits cannot weaken the checks its work must pass. Only an explicit
+    // configuration (`--config`, chosen by whoever runs tsrc) overrides it.
     let own = tsrc_config::resolve(explicit, in_repo.as_deref(), &common)?.unwrap_or_default();
     let target_ref = format!("refs/heads/{}", own.integrate.target);
     let at_target = Command::new("git")
@@ -159,6 +169,7 @@ fn log_line(root: &Path, head: &str, outcome: &Outcome) -> String {
         Outcome::Conflict { files } => serde_json::json!({"outcome": "conflict", "files": files}),
         Outcome::VerifyFailed { command, .. } => serde_json::json!({"outcome": "verify_failed", "command": command}),
         Outcome::TargetMoved { target } => serde_json::json!({"outcome": "target_moved", "target": target}),
+        Outcome::Uncommitted { files } => serde_json::json!({"outcome": "uncommitted", "files": files}),
     };
     if let (Some(line), serde_json::Value::Object(detail)) = (line.as_object_mut(), detail) {
         line.extend(detail);
@@ -174,6 +185,12 @@ fn integrate_locked(root: &Path, common: &Path, config: &Config) -> Result<Outco
         if absolute(&root, &git(&root, &["rev-parse", "--git-path", state])?).exists() {
             return Ok(Outcome::RebaseInProgress);
         }
+    }
+
+    let status = git(&root, &["status", "--porcelain", "--untracked-files=normal"])?;
+    if !status.is_empty() {
+        let files = status.lines().map(|l| l.get(3..).unwrap_or(l).to_owned()).collect();
+        return Ok(Outcome::Uncommitted { files });
     }
 
     let target_ref = format!("refs/heads/{target}");

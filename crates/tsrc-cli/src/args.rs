@@ -7,8 +7,9 @@ use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(name = "tsrc", version, about = "Source control for fleets of coding agents")]
-#[command(after_help = "Exit codes: the command's own for `ws run` and `ws exec` (128 + N when killed by signal N), \
-                        1 when the agent must act (integrate, refresh), 125 when tsrc itself fails.")]
+#[command(after_help = "Exit codes: the command's own for `ws run` and `ws exec` (128 + N when killed by signal N, \
+                        127 when it does not exist), 1 when the agent must act (integrate, refresh), 2 for a usage \
+                        error, 125 when tsrc itself fails.")]
 pub struct Cli {
     /// Use this file instead of the repository's tsrc.toml, before the command: `tsrc --config f.toml ws ...`. Same as
     /// `TSRC_CONFIG`. Without either, a repository without tsrc.toml uses `~/.config/tsrc/<repo>.toml` if present.

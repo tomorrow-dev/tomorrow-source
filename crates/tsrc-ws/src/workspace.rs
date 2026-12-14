@@ -20,6 +20,22 @@ use crate::summary::{LayerState, Summary};
 use crate::upper::{convert_upper, touched_paths};
 use crate::warm::layer_freshness;
 
+/// What one live mount of a workspace uses: its snapshot and its warm builds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Mount {
+    pub lower: PathBuf,
+    pub layers: Vec<PathBuf>,
+}
+
+/// Write `path` whole or not at all: a temporary file renamed over it, so a crash never leaves it half written.
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), crate::git::unique()));
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// A workspace directory.
 #[derive(Clone, Debug)]
 pub struct Workspace {
@@ -186,7 +202,7 @@ impl Workspace {
             // The command replaces this process: it inherits the workspace's lock, which lives as long as it does.
             fcntl(&*lock, FcntlArg::F_SETFD(FdFlag::empty())).context("keep the workspace lock across exec")?;
             let err = with_stores(Command::new(program)).envs(env.iter().cloned()).args(args).exec();
-            return Err(anyhow::Error::from(err).context(format!("exec {}", program.as_ref().display())).into());
+            return Err(crate::error::exec_error(err, program.as_ref()));
         };
         // The FUSE server must outlive the command: run it as a child, in a nested namespace as the real user.
         let status = with_stores(Command::new("unshare"))
@@ -211,8 +227,11 @@ impl Workspace {
     /// (character device 0/0) becomes a `.wh.<name>` marker, and an opaque directory gets a marker for each base
     /// entry it hides.
     ///
+    /// It moves the calling process into a new user namespace, for good, which the kernel refuses to a multi-threaded
+    /// process: a threaded host uses [`Workspace::switch_command`] instead.
+    ///
     /// # Errors
-    /// If the upper layer cannot be converted.
+    /// If the workspace is in use, or the upper layer cannot be converted.
     pub fn switch_to_fuse(&self) -> Result<()> {
         self.check()?;
         if self.backend() == Backend::Fuse {
@@ -223,12 +242,12 @@ impl Workspace {
         let lower = self.lower()?;
         // Marked first: a crash halfway leaves a workspace that refuses to mount until the switch runs again. The
         // conversion is idempotent.
-        fs::write(self.dir.join("backend"), "switching\n")?;
+        write_atomic(&self.dir.join("backend"), "switching\n")?;
         // Whiteouts and opaque markers belong to the namespace's root: convert them as that root.
         unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
         map_ids((uid, gid), ROOT)?;
         convert_upper(&self.dir.join("u"), &lower, Path::new(""))?;
-        fs::write(self.dir.join("backend"), "fuse\n")?;
+        write_atomic(&self.dir.join("backend"), "fuse\n")?;
         Ok(())
     }
 
@@ -237,6 +256,9 @@ impl Workspace {
         self.check()?;
         if self.switching() {
             return Err(Error::InterruptedSwitch { dir: self.dir.clone() });
+        }
+        if self.dir.join(crate::refresh::REFRESHING).is_file() {
+            return Err(Error::InterruptedRefresh { dir: self.dir.clone() });
         }
         let lock = self.lock_shared()?;
         let (uid, gid) = (getuid(), getgid());
@@ -249,7 +271,15 @@ impl Workspace {
         for l in layers {
             writeln!(record, "{}={}", l.dir.display(), l.base.display())?;
         }
-        fs::write(self.dir.join("layer-bases"), record).context("record the build layers")?;
+        write_atomic(&self.dir.join("layer-bases"), &record)?;
+        // What this mount uses, under this process's pid, which the mount outlives only by an exec (same pid):
+        // `gc` keeps it while the process lives, whatever other mounts record meanwhile.
+        let mut mount_record = format!("lower {}\n", lower.display());
+        for l in layers {
+            writeln!(mount_record, "layer {}", l.base.display())?;
+        }
+        fs::create_dir_all(self.dir.join("mounts"))?;
+        write_atomic(&self.dir.join("mounts").join(std::process::id().to_string()), &mount_record)?;
         // Root in a new user namespace, with a private mount namespace.
         unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS).context("unshare user and mount namespaces")?;
         map_ids((uid, gid), ROOT)?;
@@ -304,10 +334,42 @@ impl Workspace {
         self.check()?;
         let _lock = self.lock_exclusive()?;
         let (uid, gid) = (getuid(), getgid());
+        // Renamed first: an interrupted removal leaves a leftover that `gc` removes, never a half workspace that
+        // `list` and `create --branch` would trip on.
+        let doomed = crate::git::scratch_dir(&self.dir.with_file_name(format!(
+            ".{}",
+            self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        )))?;
+        fs::rename(&self.dir, doomed.join("ws")).with_context(|| format!("move {} aside", self.dir.display()))?;
         unshare(CloneFlags::CLONE_NEWUSER).context("unshare user namespace")?;
         map_ids((uid, gid), ROOT)?;
-        fs::remove_dir_all(&self.dir).with_context(|| format!("remove {}", self.dir.display()))?;
+        fs::remove_dir_all(&doomed).with_context(|| format!("remove {}", self.dir.display()))?;
         Ok(())
+    }
+
+    /// The mounts of this workspace whose process still lives: what each one has mounted.
+    #[must_use]
+    pub fn live_mounts(&self) -> Vec<Mount> {
+        let Ok(entries) = fs::read_dir(self.dir.join("mounts")) else { return Vec::new() };
+        let mut live = Vec::new();
+        for e in entries.flatten() {
+            let pid = e.file_name().to_string_lossy().into_owned();
+            if !Path::new("/proc").join(&pid).exists() {
+                let _ = fs::remove_file(e.path());
+                continue;
+            }
+            let text = fs::read_to_string(e.path()).unwrap_or_default();
+            let mut m = Mount { lower: PathBuf::new(), layers: Vec::new() };
+            for line in text.lines() {
+                if let Some(l) = line.strip_prefix("lower ") {
+                    m.lower = l.into();
+                } else if let Some(l) = line.strip_prefix("layer ") {
+                    m.layers.push(l.into());
+                }
+            }
+            live.push(m);
+        }
+        live
     }
 
     /// The repository the workspace shares objects and refs with.

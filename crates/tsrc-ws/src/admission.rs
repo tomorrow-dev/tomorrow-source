@@ -41,6 +41,7 @@ pub fn admit(admission: &Admission, mut on_wait: impl FnMut(Wait)) -> Result<Slo
     let min = admission.min_available_bytes()?.min(meminfo("MemTotal:")? / 2);
     let dir = slot_dir();
     fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    crate::error::ensure!(crate::process::owned(&dir), "{} belongs to another user", dir.display());
     let mut said = false;
     let slot = loop {
         if let Some(slot) = try_slot(&dir, slots)? {

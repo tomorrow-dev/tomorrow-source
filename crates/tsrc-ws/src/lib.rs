@@ -21,6 +21,15 @@
 //! ```
 //!
 //! Named workspaces live under the repository's state root ([`State`], ADR 0005).
+//!
+//! Threads: [`Workspace::run`], [`Workspace::hold`], [`Workspace::destroy`], [`Workspace::switch_to_fuse`] and [`exec`]
+//! move the calling process into new namespaces, which the kernel refuses to a multi-threaded process. A threaded host
+//! uses [`Workspace::command`], [`Workspace::destroy_command`] and [`Workspace::switch_command`], and calls
+//! [`run_helper`] first in `main` (ADR 0004).
+//!
+//! Environment: the commands run in a workspace get the package stores of [`cache_root`] (`TSRC_CACHE`, else
+//! `$XDG_CACHE_HOME/tsrc`, else `~/.cache/tsrc`) and no rustc wrapper unless `TSRC_KEEP_RUSTC_WRAPPER` is set;
+//! [`admission`] keeps its slots in `$XDG_RUNTIME_DIR/tsrc/slots`. Nothing else is read from the environment.
 
 pub mod admission;
 mod error;
@@ -45,7 +54,7 @@ pub use refresh::Refresh;
 pub use state::{HolderLock, State, Target, check_name};
 pub use summary::{LayerState, Summary};
 pub use warm::{build_layers, gc_warm_cache, layer_freshness, warm};
-pub use workspace::{Backend, Workspace};
+pub use workspace::{Backend, Mount, Workspace};
 
 /// Where every workspace is mounted, inside its own mount namespace.
 pub const DEFAULT_WORK: &str = "/tmp/tsrc-work";

@@ -424,6 +424,7 @@ dependencies = [
  "anyhow",
  "clap",
  "nix",
+ "serde_json",
  "tempfile",
  "tsrc-config",
  "tsrc-integrate",

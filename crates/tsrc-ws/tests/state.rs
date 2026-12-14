@@ -198,3 +198,79 @@ fn gc_works_before_anything_was_created() {
     let (_t, _src, state) = setup();
     assert_eq!(state.gc().unwrap(), Vec::<std::path::PathBuf>::new());
 }
+
+#[test]
+fn a_branch_is_exclusive_across_named_and_path_workspaces() {
+    let (t, _src, state) = setup();
+    let by_path = tsrc_ws::Target::Path(t.path().join("p1"));
+    state.create(&by_path, None, Some("feat"), None, Path::new("/x")).unwrap();
+    let named = state.create(&tsrc_ws::Target::Name("n1".into()), None, Some("feat"), None, Path::new("/x"));
+    assert!(matches!(named, Err(tsrc_ws::Error::BranchCheckedOut { .. })), "{named:?}");
+    let other_path =
+        state.create(&tsrc_ws::Target::Path(t.path().join("p2")), None, Some("feat"), None, Path::new("/x"));
+    assert!(matches!(other_path, Err(tsrc_ws::Error::BranchCheckedOut { .. })), "{other_path:?}");
+}
+
+#[test]
+fn gc_of_a_warm_cache_touches_only_warm_builds() {
+    let t = tempfile::tempdir().unwrap();
+    let precious = t.path().join("precious");
+    for p in ["proj1", "proj2", "target-0123456789abcdef"] {
+        fs::create_dir_all(precious.join(p)).unwrap();
+    }
+    let err = tsrc_ws::gc_warm_cache(&precious, 0, &[]).unwrap_err();
+    assert!(matches!(err, tsrc_ws::Error::NotAWarmCache { .. }), "{err}");
+    assert!(precious.join("proj1").is_dir() && precious.join("target-0123456789abcdef").is_dir());
+
+    // In a cache `warm` made, only warm builds are candidates, and those in use stay.
+    fs::write(precious.join(".tsrc-warm-cache"), "").unwrap();
+    fs::create_dir_all(precious.join("node_modules-fedcba9876543210")).unwrap();
+    let in_use = [precious.join("node_modules-fedcba9876543210")];
+    let removed = tsrc_ws::gc_warm_cache(&precious, 0, &in_use).unwrap();
+    assert_eq!(removed, [fs::canonicalize(&precious).unwrap().join("target-0123456789abcdef")]);
+    assert!(precious.join("proj1").is_dir() && precious.join("node_modules-fedcba9876543210").is_dir());
+}
+
+#[test]
+fn every_live_mount_keeps_its_warm_builds() {
+    let (t, _src, state) = setup();
+    let ws = create(&state, "agent-1");
+    let warm = t.path().join("cache/target-0123456789abcdef");
+    // What a live mount (this process) recorded; a later mount without layers does not erase it.
+    fs::create_dir_all(ws.dir().join("mounts")).unwrap();
+    let record = format!("lower {}\nlayer {}\n", ws.lower().unwrap().display(), warm.display());
+    fs::write(ws.dir().join("mounts").join(std::process::id().to_string()), record).unwrap();
+    fs::write(ws.dir().join("mounts/999999999"), "layer /dead/one\n").unwrap();
+    assert_eq!(state.warm_builds_in_use().unwrap(), [warm]);
+    assert!(!ws.dir().join("mounts/999999999").exists(), "records of dead processes are dropped");
+}
+
+#[test]
+fn a_refused_refresh_changes_nothing() {
+    let (_t, src, state) = setup();
+    let ws = state.create(&tsrc_ws::Target::Name("w".into()), None, Some("feat"), None, Path::new("/x")).unwrap();
+    let old = ws.base().unwrap();
+    fs::write(src.join("a.txt"), "upstream\n").unwrap();
+    git(&src, &["commit", "-qam", "upstream"]);
+    // Someone holds the branch's ref lock: the branch cannot move.
+    fs::write(src.join(".git/refs/heads/feat.lock"), "").unwrap();
+    assert!(state.refresh(&ws, "main").is_err());
+    fs::remove_file(src.join(".git/refs/heads/feat.lock")).unwrap();
+    assert_eq!(ws.base().unwrap(), old);
+    assert!(!ws.dir().join("refreshing").exists());
+    let gitdir = ws.dir().join("git");
+    let staged = git(&src, &["--git-dir", gitdir.to_str().unwrap(), "diff", "--cached", "--name-only"]);
+    assert_eq!(staged, "", "no upstream change staged as the agent's");
+    assert!(matches!(state.refresh(&ws, "main").unwrap(), tsrc_ws::Refresh::Moved { .. }));
+}
+
+#[test]
+fn a_half_destroyed_workspace_breaks_nothing() {
+    let (_t, _src, state) = setup();
+    let ws = state.create(&tsrc_ws::Target::Name("broken".into()), None, Some("feat"), None, Path::new("/x")).unwrap();
+    fs::remove_file(ws.dir().join("sha")).unwrap();
+    assert!(state.workspaces().unwrap().is_empty());
+    state.create(&tsrc_ws::Target::Name("w".into()), None, Some("other"), None, Path::new("/x")).unwrap();
+    state.remove_broken("broken").unwrap();
+    assert_eq!(state.names().unwrap(), ["w"]);
+}

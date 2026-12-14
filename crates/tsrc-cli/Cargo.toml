@@ -19,6 +19,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 nix.workspace = true
+serde_json.workspace = true
 tsrc-config.workspace = true
 tsrc-integrate.workspace = true
 tsrc-ws.workspace = true

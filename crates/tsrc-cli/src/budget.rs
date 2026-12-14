@@ -18,6 +18,8 @@ pub fn scoped() -> bool {
 /// Run this same `tsrc` invocation again in its own transient systemd user scope with the limits: no root, and the
 /// limits cover every process the agent starts.
 pub fn run_limited(cpu: Option<&str>, memory: Option<&str>) -> Result<ExitCode> {
+    // Checked here: past this point, a failure of systemd-run would come back as the command's exit code.
+    check_limits(cpu, memory)?;
     let mut cmd = Command::new("systemd-run");
     cmd.args(["--user", "--scope", "--quiet", "--collect"]).env("TSRC_SCOPED", "1");
     if let Some(c) = cpu {
@@ -38,6 +40,7 @@ pub fn run_limited(cpu: Option<&str>, memory: Option<&str>) -> Result<ExitCode> 
 /// The systemd slice that carries a workspace's budget, with the limits set: every scope in it shares them. One per
 /// workspace directory, named after the workspace and a stable hash of its directory.
 pub fn slice(ws: &Workspace, name: Option<&str>, cpu: Option<&str>, memory: Option<&str>) -> Result<String> {
+    check_limits(cpu, memory)?;
     let dir = std::fs::canonicalize(ws.dir())?;
     let label = name.map_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), str::to_owned);
     // `-` separates nested slices in unit names: anything but letters, digits and `.` becomes `_`.
@@ -54,6 +57,27 @@ pub fn slice(ws: &Workspace, name: Option<&str>, cpu: Option<&str>, memory: Opti
     let status = set.status().context("run systemctl --user (systemd's user manager is needed for a budget)")?;
     ensure!(status.success(), "systemctl --user set-property {slice} failed");
     Ok(slice)
+}
+
+/// Check the limits and that systemd's user manager answers, so that tsrc, not the command, reports what is wrong.
+fn check_limits(cpu: Option<&str>, memory: Option<&str>) -> Result<()> {
+    if let Some(c) = cpu {
+        let ok = c.strip_suffix('%').is_some_and(|n| !n.is_empty() && n.parse::<f64>().is_ok_and(|v| v > 0.0));
+        ensure!(ok, "--cpu {c}: a percentage of one core, such as 50% or 200%");
+    }
+    if let Some(m) = memory {
+        let ok = m == "infinity"
+            || m.strip_suffix('%').map_or_else(|| tsrc_config::parse_size(m).is_ok(), |n| n.parse::<f64>().is_ok());
+        ensure!(ok, "--memory {m}: a size such as 512M or 4G, a percentage, or infinity");
+    }
+    let manager = Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("run systemctl --user (systemd's user manager is needed for --cpu and --memory)")?;
+    ensure!(manager.success(), "systemd's user manager does not answer: --cpu and --memory need it");
+    Ok(())
 }
 
 /// The budget slice of process `pid`, if it runs in one.

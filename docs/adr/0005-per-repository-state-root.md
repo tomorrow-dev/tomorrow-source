@@ -24,7 +24,7 @@ writes there:
   snapshots/<sha>/       snapshots, shared by the workspaces on that commit and never written once made
   holders/<name>         pid of the live holder of <name>, which keeps the file locked
   warm/                  warm builds (`tsrc ws warm`)
-  paths                  workspaces created by path over a snapshot of this root
+  paths                  workspaces created by path (and warm-build seeds), so `gc` and the branch check see them
   state.lock             taken by creations, index allocation and `gc`
 ```
 
@@ -48,5 +48,7 @@ Rejected:
 - The state root lives inside the Git directory: deleting a clone deletes its workspaces, and a bare mirror shared by
   several users shares its workspaces too.
 - Explicit paths stay supported for existing hosts (Tomorrow Code, the benches); a workspace created by path has no
-  name and is not in `list`, but it is recorded in `paths` when it sits on a snapshot of this root, so `gc` keeps
-  that snapshot.
+  name and is not in `list`, but it is recorded in `paths`, so `gc` keeps its snapshot and no other workspace can
+  check out its branch.
+- Each mount records what it uses in `<ws>/mounts/<pid>`; `gc` keeps the snapshot and warm builds of every live
+  mount, whatever later mounts of the same workspace use.

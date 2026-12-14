@@ -70,6 +70,8 @@ both cases.
 1. A stable API: depend on the crates at a pinned tag, not on the CLI output. Call `tsrc_ws::run_helper()` first in
    `main` (ADR 0004); `State::create` makes a workspace as `tsrc ws create` does; errors are typed
    (`tsrc_ws::Error`: `InUse`, `Held`, `BranchCheckedOut`, `NotAWorkspace`...), so a host matches variants, never
-   messages. Exit codes of the CLI: the command's own, 1 when the agent must act, 125 when tsrc fails.
+   messages. Exit codes of the CLI: the command's own (127 when it does not exist), 1 when the agent must act, 2 for a usage
+   error, 125 when tsrc fails. `tsrc integrate` refuses a checkout with uncommitted or untracked files
+   (`UNCOMMITTED CHANGES`): agents commit, then integrate.
 2. The preconditions of ADR 0003, point 7: large-project measurement (bench 0013, done at 2 agents), crash recovery
    (atomic create, `gc`, flock and compare-and-swap in integrate), base refresh (done).
