@@ -161,7 +161,7 @@ fn hold(
         bail!("workspace {name} is already held");
     }
     if detach {
-        return hold_detached();
+        return hold_detached(&ws);
     }
     if (cpu.is_some() || memory.is_some()) && !budget::scoped() {
         let slice = budget::slice(&ws, named.as_ref().map(|(_, n)| n.as_str()), cpu, memory)?;
@@ -188,12 +188,17 @@ fn hold(
 }
 
 /// Start `tsrc ws hold` again in the background, without `--detach`, and return once it printed its pid and path.
-fn hold_detached() -> Result<ExitCode> {
+/// The holder keeps none of the caller's descriptors, so a caller that reads this command's output to the end (as
+/// `Command::output` does) is not kept waiting by it; its messages go to `holder.log` in the workspace.
+fn hold_detached(ws: &Workspace) -> Result<ExitCode> {
+    let log_path = ws.dir().join("holder.log");
+    let log = std::fs::File::create(&log_path).context("create holder.log")?;
     let args: Vec<OsString> = std::env::args_os().skip(1).filter(|a| a != "--detach").collect();
     let mut child = Command::new(std::env::current_exe()?)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
+        .stderr(log)
         .process_group(0)
         .spawn()
         .context("start the holder")?;
@@ -203,10 +208,13 @@ fn hold_detached() -> Result<ExitCode> {
         let mut line = String::new();
         if out.read_line(&mut line)? == 0 {
             let status = child.wait()?;
-            bail!("the holder exited before mounting the workspace: {status}");
+            let said = std::fs::read_to_string(&log_path).unwrap_or_default();
+            bail!("the holder exited before mounting the workspace ({status}): {}", said.trim());
         }
         lines.push(line);
     }
+    // Warnings the holder printed before it was ready (a stale layer) belong to this command's caller.
+    eprint!("{}", std::fs::read_to_string(&log_path).unwrap_or_default());
     print!("{}", lines.concat());
     Ok(ExitCode::SUCCESS)
 }

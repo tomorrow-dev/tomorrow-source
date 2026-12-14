@@ -5,7 +5,8 @@ command. Current design: `docs/adr/0003-*.md`. Tracker: `docs/backlog.md`.
 
 ## Commands
 
-- `scripts/check.sh`: every check (ShellCheck, Ruff lint and format, rustfmt, clippy, cargo test, tsrc-fs build and tests, doc links).
+- `scripts/check.sh`: every check (ShellCheck, Ruff, rustfmt, clippy, cargo test with
+  mounted CLI tests, tsrc-fs tests, conformance on overlayfs and FUSE, doc links).
   Must be green.
 - `cargo build --release --target-dir /tmp/tsrc-target`: the `tsrc` binary (workspace `crates/`).
 - `TSRC_WS="/tmp/tsrc-target/release/tsrc ws" bench/conformance.sh`: conformance on the Rust workspaces.

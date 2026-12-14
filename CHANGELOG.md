@@ -71,6 +71,9 @@ All notable changes to this project are documented in this file. The format foll
   dead holders; the warm-build cache becomes optional.
 - Configuration outside the repository: `tsrc --config <file>` or `TSRC_CONFIG`, then the repository's `tsrc.toml`,
   then `~/.config/tsrc/<repo>.toml`.
+- `scripts/check.sh` runs the CLI end to end (create, run, hold, exec, stop, destroy, `--config`, warm layers,
+  admission, a memory budget; skipped with a message without user namespaces or systemd) and the conformance suite
+  on overlayfs and FUSE, failing on any difference other than the known ones.
 ### Changed
 
 - The crates' API, before hosts pin it: typed errors (`tsrc_ws::Error`, `tsrc_config::Error`,
@@ -90,6 +93,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- `tsrc ws hold --detach` no longer leaves the holder on the caller's stderr, which kept a caller reading the
+  output to the end (`Command::output`) waiting forever; the holder's messages go to `holder.log` in the workspace.
 - A workspace in use (`run`, `hold`, `exec`) cannot be destroyed, switched or refreshed underneath: mounts take a
   shared lock, changes an exclusive one. An interrupted `switch` is detected and must be run again.
 - Two `create --branch` at once cannot attach the same branch; `State::create` checks and attaches under the state

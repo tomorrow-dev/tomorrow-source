@@ -424,6 +424,7 @@ dependencies = [
  "anyhow",
  "clap",
  "nix",
+ "tempfile",
  "tsrc-config",
  "tsrc-integrate",
  "tsrc-ws",

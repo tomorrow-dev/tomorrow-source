@@ -24,6 +24,16 @@ cargo clippy -q --manifest-path bench/tsrc-fs/Cargo.toml --release -- -D warning
 cargo build -q --manifest-path bench/tsrc-fs/Cargo.toml --release
 cargo test -q --manifest-path bench/tsrc-fs/Cargo.toml --release
 
+step "Conformance: workspaces behave like a clone (overlayfs, then FUSE)"
+if unshare -r true 2>/dev/null; then
+  cargo build -q --release
+  # Known differences: overlayfs cannot rename a base directory (EXDEV), tsrc-fs has no O_TMPFILE.
+  TSRC_WS="$CARGO_TARGET_DIR/release/tsrc ws" TSRC_EXPECT_DIFF=rename_base_directory bench/conformance.sh | tail -1
+  TSRC_WS="$CARGO_TARGET_DIR/release/tsrc ws" TSRC_BACKEND=fuse TSRC_EXPECT_DIFF=o_tmpfile bench/conformance.sh | tail -1
+else
+  echo "skipped: no unprivileged user namespaces here"
+fi
+
 step "Docs: relative links resolve"
 python3 - <<'PY'
 import pathlib, re, sys
