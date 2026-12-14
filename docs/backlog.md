@@ -56,7 +56,7 @@ they run through a subscription via the agent's CLI, never through an API key.
 
 ## Before the public release
 
-Lot E, in progress while lots A to D land.
+Lot E: done with v0.1.0, except lot D (pull-request mode for `integrate`), which comes after.
 
 - **Checks without hosted CI**: no GitHub Actions minutes for now, so `scripts/check.sh` is the gate. Every pull
   request states where it ran and that it passed. A workflow comes back when minutes do, or on a self-hosted runner
@@ -64,13 +64,13 @@ Lot E, in progress while lots A to D land.
   runners restrict.
 - **Changelog**: kept current in every pull request (Keep a Changelog, `[Unreleased]`).
 - **Names**: only public projects are named in the repository; others are described ("a Rust and Expo monorepo").
-- **v0.1.0**: after lot C and the audit lots F1 to F5 below, a tag and a GitHub release with static Linux x86_64 binaries (musl) of `tsrc` and
-  `tsrc-fs` and their SHA-256, built on a machine of ours; `cargo install --git` at the tag for the others. The
-  changelog's `[Unreleased]` becomes `[0.1.0]`. Hosts pin that tag (integration guide, "Before shipping"). crates.io
-  once the crates' API is stable.
+- **v0.1.0**: **done** (2026-12-14). [Release](https://github.com/tomorrow-dev/tomorrow-source/releases/tag/v0.1.0)
+  with static Linux x86_64 binaries of `tsrc` and `tsrc-fs` and `SHA256SUMS`, built and checked against the
+  conformance suite locally; the install steps of the README checked from the public release. crates.io once the
+  crates' API is stable.
 - **Layout**: ADRs in `docs/adr/` (were `docs/internal/adr/`), an Install section in the README. **Done** 2026-12-14.
-- **Repository visibility**: public once v0.1.0 is out and the final checklist is approved; history checked with
-  gitleaks (62 commits, no leak, 2026-12-14).
+- **Repository visibility**: **done** (2026-12-14): public, with a description and topics; history checked with
+  gitleaks before (62 commits, no leak).
 
 ### Audit before v0.1.0 (2026-12-14)
 
