@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Compatibilité multi-langages : installation + vérification dans un espace overlayfs, comparées à
-# une copie normale du même dépôt. Contrôle aussi que le build ne pollue pas le changeset :
-# les fichiers de la couche qui ne sont PAS ignorés par git devraient être absents (ou se limiter
-# aux fichiers que l'outil modifie vraiment, comme un lockfile).
-# Usage : bench/polyglot.sh [nom...]   Priorité minimale. Résultats : $OUT (jsonl).
+# Multi-language compatibility: install and verify in an overlayfs workspace, compared with a
+# normal copy of the same repository. Also checks that the build does not pollute the changeset:
+# layer files that git does NOT ignore should be absent (or limited to the files the tool really
+# changes, such as a lockfile).
+# Usage: bench/polyglot.sh [name...]   Minimum priority. Results: $OUT (jsonl).
 set -uo pipefail
 W=${W:-/tmp/tsrc-poly}; OUT=${OUT:-/tmp/tsrc-poly.jsonl}
 
-# nom|url|installation|vérification
+# name|url|install|verify
 REPOS=(
   "ts-npm|https://github.com/sindresorhus/ky|npm install --no-audit --no-fund --loglevel=error|npx tsc --noEmit"
   "ts-pnpm|https://github.com/unjs/h3|pnpm install --reporter=silent|pnpm exec tsc --noEmit"
@@ -22,13 +22,13 @@ REPOS=(
   "python|https://github.com/psf/requests|python3 -m venv .venv && .venv/bin/pip install -q -e .|.venv/bin/python -c 'import requests; print(requests.__version__)'"
 )
 
-run() { # dir, commande -> "rc durée_s"
+run() { # dir, command -> "rc duration_s"
   local t0; t0=$(date +%s.%N)
   ( cd "$1" && nice -n19 ionice -c3 bash -c "$2" ) >"$1.log" 2>&1; local rc=$?
   echo "$rc $(echo "$(date +%s.%N) - $t0" | bc | xargs printf '%.1f')"
 }
 
-run_overlay() { # base, ws, commande -> "rc durée_s"
+run_overlay() { # base, ws, command -> "rc duration_s"
   local t0; t0=$(date +%s.%N)
   # Mount as root in a namespace, then run the tools as the real user in a nested one, as ws.sh does
   # (as root, tools pick root's home: Maven looks for /root/.m2, Composer and pip complain).
@@ -52,7 +52,7 @@ for entry in "${REPOS[@]}"; do
   read -r ref_rc ref_s <<<"$(run "$ref" "$setup && $verify")"
   read -r ws_rc ws_s <<<"$(run_overlay "$base" "$ws" "$setup && $verify")"
 
-  # Fichiers de la couche que git ne considère pas comme ignorés = pollution potentielle du changeset.
+  # Layer files that git does not ignore: potential pollution of the changeset.
   upper_mb=$(du -sm "$ws/u" | cut -f1)
   upper_files=$(cd "$ws/u" && find . -type f -o -type c | wc -l)
   tracked=$(cd "$ws/u" && find . \( -type f -o -type c \) -printf '%P\n' | git -C "$base" check-ignore --no-index -v -n --stdin \

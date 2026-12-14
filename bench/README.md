@@ -1,5 +1,9 @@
 # Benchmarks and prototypes
 
+Research code: the scripts that produced the evidence behind the design, kept so anyone can reproduce it. They are
+not the product and are not maintained as such; `tsrc` lives in [crates](../crates). `ws.sh` and `tsrc-fs` are the
+prototypes the crates were built from.
+
 Everything here runs on Linux with unprivileged user namespaces, at the lowest CPU and I/O priority, on copies under
 `/tmp`. Each benchmark has a note in [docs/benchmarks](../docs/benchmarks) and raw results in [results](results).
 

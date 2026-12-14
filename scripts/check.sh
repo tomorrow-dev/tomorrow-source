@@ -7,8 +7,9 @@ step() { printf '\n== %s\n' "$*"; }
 step "ShellCheck"
 uvx --quiet --from shellcheck-py shellcheck -S warning scripts/*.sh bench/*.sh
 
-step "Python: Ruff (lint) and compile"
+step "Python: Ruff (lint, format) and compile"
 uvx --quiet ruff check bench/
+uvx --quiet ruff format --check bench/
 python3 -m py_compile bench/*.py
 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/tsrc-target}

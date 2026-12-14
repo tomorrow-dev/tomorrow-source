@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Artefacts en couches : une graine compile une fois au chemin fixe, sa sortie devient une base
-# chaude en lecture seule ; N agents modifient chacun un fichier différent et recompilent avec
-# leur propre couche sur target/. Priorité minimale.
-# Usage : bench/build-layers.sh [N] [crate]
+# Layered artifacts: a seed builds once at the fixed path, and its output becomes a read-only warm
+# base. N agents each edit a different file and rebuild with their own layer on target/.
+# Minimum priority.
+# Usage: bench/build-layers.sh [N] [crate]
 set -euo pipefail
 N=${1:-3}; CRATE=${2:-tmrw-core}; JOBS=${JOBS:-2}; D=$(cd "$(dirname "$0")" && pwd)
 T=/tmp/tsrc-layers; SRC=${SRC:-/tmp/tsrc-src.git}; OUT=${OUT:-/tmp/tsrc-layers.jsonl}
@@ -12,7 +12,7 @@ mkdir "$T/snap"; git -C "$T/repo.git" archive "$SHA" | tar -x -C "$T/snap"
 export RUSTC_WRAPPER="" CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/tmp/tsrc-work/target
 nr() { nice -n19 ionice -c3 "$@"; }
 
-# Graine
+# Seed
 "$D/ws.sh" create "$T/repo.git" "$SHA" "$T/snap" "$T/seed"
 t0=$(date +%s.%N)
 nr "$D/ws.sh" run "$T/seed" cargo check -q -j"$JOBS" -p "$CRATE"
@@ -20,7 +20,7 @@ seed_s=$(echo "$(date +%s.%N) - $t0" | bc)
 mv "$T/seed/u/target" "$T/warm"
 echo "{\"step\":\"seed\",\"wall_s\":$seed_s,\"warm_mb\":$(du -sm "$T/warm" | cut -f1)}" | tee -a "$OUT"
 
-# N agents en parallèle, chacun avec sa couche sur target/
+# N agents in parallel, each with its own layer on target/
 mapfile -t files < <(cd "$T/snap/crates/$CRATE/src" && find . -maxdepth 1 -name "*.rs" -printf "%f\n" | sort | head -"$N")
 t0=$(date +%s.%N)
 for i in $(seq 1 "$N"); do
