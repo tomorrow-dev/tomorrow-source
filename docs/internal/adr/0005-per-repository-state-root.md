@@ -1,0 +1,46 @@
+---
+id: 0005
+title: Workspaces, snapshots and holders live under a per-repository state root
+status: accepted
+---
+
+## Context
+
+`tsrc ws` keeps no state of its own: the caller passes every path (repository, snapshot, workspace directory, warm
+cache) and gets back a holder pid that changes at every `hold`. Hosts driving several agents on a real project
+(Allo7, 2026-12-14) each rebuilt the same bookkeeping around it: a wrapper that creates and holds a workspace, a pid
+copied into every agent brief, a loop over pids to know which branch each workspace is on, and no way to tell which
+snapshots are still used (15 `snap-*` left behind, disk at 89%). Named workspaces, `list`, a detached `hold` and a
+garbage collector of snapshots all need tsrc to know where its workspaces are.
+
+## Decision
+
+Each repository has a state root, `<git-common-dir>/tsrc/`, next to the operation log that `tsrc integrate` already
+writes there:
+
+```text
+<git-common-dir>/tsrc/
+  workspaces/<name>/     one workspace (the directory `tsrc ws create` makes today)
+  snapshots/<sha>/       read-only snapshots, shared by the workspaces on that commit
+  holders/<name>.pid     pid of the live holder of <name>
+```
+
+A workspace name is `[a-z0-9][a-z0-9._-]*`. Commands accept either a name, resolved under the state root of the
+repository of the current directory (or `--repo`), or an explicit path as today. `exec` accepts a name or a pid.
+Whatever reads `holders/` checks that the pid is alive and still holds that workspace before using it.
+
+Rejected:
+
+- A registry under `XDG_RUNTIME_DIR`: lost at reboot while the workspaces survive, and it only knows the snapshots
+  that were registered.
+- One global root (`~/.local/state/tsrc`): names would have to be qualified by repository, and the snapshots of a
+  repository could land on another filesystem than its objects.
+
+## Consequences
+
+- `list`, `status`, `gc` of snapshots and holders, and the `${ws}` / `${ws_index}` environment templates read the
+  state root and need no host bookkeeping.
+- The state root lives inside the Git directory: deleting a clone deletes its workspaces, and a bare mirror shared by
+  several users shares its workspaces too.
+- Explicit paths stay supported for existing hosts (Tomorrow Code, the benches); a workspace created by path has no
+  name and is invisible to `list` and `gc`.
