@@ -18,42 +18,58 @@ they run through a subscription via the agent's CLI, never through an API key.
    rerun. Next: count how often real tasks hit it.
 6. **More ecosystems**: 10 validated (bench 0005). Not testable on this machine: Java (JDK 8 too old), Gradle/Kotlin,
    C# (dotnet), Ruby, Elixir, Haskell, OCaml, Swift, Dart.
-7. **Named workspaces** (lot A; Allo7, 2026-12-14): `tsrc ws exec <name> -- ...` resolves the live holder, instead
-   of a pid that changes at every `hold` and must be copied into each agent brief. Workspaces, snapshots and holders
-   live under a per-repository state root ([ADR 0005](internal/adr/0005-per-repository-state-root.md)); explicit
-   paths keep working.
-8. **`tsrc ws list` / `status`** (lot A; Allo7): per workspace, branch, commits ahead of its base, changed files,
+7. **Named workspaces** (lot A; real use on a Rust and Expo monorepo, 2026-12-14): `tsrc ws exec <name> -- ...` resolves
+   the live holder, instead of a pid that changes at every `hold` and must be copied into each agent brief.
+   Workspaces, snapshots and holders live under a per-repository state root
+   ([ADR 0005](internal/adr/0005-per-repository-state-root.md)); explicit paths keep working.
+8. **`tsrc ws list` / `status`** (lot A): per workspace, branch, commits ahead of its base, changed files,
    holder alive, layer fresh or stale. Today a host loops over pids with `exec git ...`.
-9. **`create` on a branch, `hold` in the background** (lot A; Allo7): `--branch` that checks out an existing branch
+9. **`create` on a branch, `hold` in the background** (lot A): `--branch` that checks out an existing branch
    or creates it, and a detached `hold` that returns pid and path once mounted. Hosts write the same wrapper script
    (`new-ws.sh`); `git switch -c` failed on an existing branch when resuming interrupted work.
-10. **Stale layer warning** (lot A; Allo7): at `create`/`hold`, warn when the commit's key files (`Cargo.lock`) differ
+10. **Stale layer warning** (lot A): at `create`/`hold`, warn when the commit's key files (`Cargo.lock`) differ
     from the layer's key, since the agent then silently rebuilds what changed on every first build.
-11. **Caps on `hold` and `exec`** (lot B; Allo7): `--cpu`/`--memory` exist only on `run`, while hosts that drive
+11. **Caps on `hold` and `exec`** (lot B): `--cpu`/`--memory` exist only on `run`, while hosts that drive
     agents through `hold`/`exec` (Tomorrow Code's file tools) get no cap at all. Seen: 3 building agents, load 14 on
     16 cores, 10 GB of swap. One budget per workspace: `hold --cpu --memory` starts the holder in a systemd scope and
     every `exec` joins that cgroup, so parallel commands of one agent share it. Criterion: with `--memory 2G`, two
     concurrent `exec` that each allocate 1.5 GB cannot both live.
-12. **Per-workspace environment** (lot B; Allo7): `[env]` in `tsrc.toml` with the templates `${ws}` (workspace name)
+12. **Per-workspace environment** (lot B): `[env]` in `tsrc.toml` with the templates `${ws}` (workspace name)
     and `${ws_index}` (a small integer, unique among live workspaces: Redis index, port), applied by `run`, `exec`
     and `warm`. Seen: a shared test database carrying another branch's migration failed 337 tests; a shared Jest
     cache gave a green that proved nothing. Criterion: two workspaces see distinct values with no per-brief
     instruction.
-13. **Admission for heavy commands** (lot B; Allo7): a command is heavy when run with `exec --heavy` or when it
+13. **Admission for heavy commands** (lot B): a command is heavy when run with `exec --heavy` or when it
     starts with a pattern of `[admission] heavy` in `tsrc.toml`. It waits for a machine-wide slot (`flock` files,
     released when the holder dies; `nproc/4` by default) and for `MemAvailable` above a threshold (4 GB by default).
     Today every agent brief repeats `until MemAvailable > 4 GB; do sleep 20; done`. Criterion: no such loop left in
     briefs.
-14. **Snapshot and holder garbage collection** (lot C; Allo7): `tsrc ws gc` also removes the snapshots no workspace
+14. **Snapshot and holder garbage collection** (lot C): `tsrc ws gc` also removes the snapshots no workspace
     uses and the files of dead holders, under the state root. Seen: 15 `snap-*` left in one host directory, disk at
     89%.
-15. **Configuration outside the repository** (lot C; Allo7): `--config` > the repository's `tsrc.toml` >
+15. **Configuration outside the repository** (lot C): `--config` > the repository's `tsrc.toml` >
     `~/.config/tsrc/<repo>.toml`, the last one only for repositories that do not (yet) commit `tsrc.toml`. Seen: the
     file lived on an unmerged local branch that had to be rebased before every `warm`.
-16. **Pull-request mode for `integrate`** (lot D, ADR first; Allo7): for repositories that land through PRs, rebase
+16. **Pull-request mode for `integrate`** (lot D, ADR first): for repositories that land through PRs, rebase
     on the target, verify, push, and record the verified head SHA; a merge helper refuses when the PR head is no
     longer that SHA, and cleans the workspace only once the forge reports the PR merged. GitHub through `gh` only.
     Seen twice: a branch cleaned after a merge that failed on a conflict.
+
+## Before the public release
+
+Lot E, in progress while lots A to D land.
+
+- **Checks without hosted CI**: no GitHub Actions minutes for now, so `scripts/check.sh` is the gate. Every pull
+  request states where it ran and that it passed. A workflow comes back when minutes do, or on a self-hosted runner
+  that never runs pull requests from forks; the workspace tests need unprivileged user namespaces, which hosted
+  runners restrict.
+- **Changelog**: kept current in every pull request (Keep a Changelog, `[Unreleased]`).
+- **Names**: only public projects are named in the repository; others are described ("a Rust and Expo monorepo").
+- **v0.1.0**: after lot C, a tag and a GitHub release with Linux binaries of `tsrc` and `tsrc-fs`, built on a
+  machine of ours; the changelog's `[Unreleased]` becomes `[0.1.0]`. Hosts pin that tag (integration guide,
+  "Before shipping").
+- **Repository visibility**: public once v0.1.0 is out; history checked with gitleaks (62 commits, no leak,
+  2026-12-14).
 
 ## Build
 
