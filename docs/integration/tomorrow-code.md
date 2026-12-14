@@ -56,7 +56,7 @@ Resources and isolation, so agent instructions carry none of it:
 On overlayfs, `mv dir` works (coreutils copies when `rename` returns `EXDEV`), and so does renaming a directory the
 agent created. `git mv dir` and a bare `rename(2)` on a directory that comes from the base fail with "Invalid
 cross-device link". When a command's output has that error: kill the holder, `tsrc ws switch <name>` (the workspace
-moves to FUSE with its changes), `tsrc ws hold <name> --detach` again, and rerun the command. FUSE is slower, so switch only then.
+moves to FUSE with its changes), `tsrc ws hold <name> --detach` again, and rerun the command. FUSE is slower, so switch only then; the FUSE backend is experimental.
 
 ## Startup probe
 

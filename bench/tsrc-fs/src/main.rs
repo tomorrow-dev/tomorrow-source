@@ -1,19 +1,26 @@
-//! Prototype : une base en lecture seule partagée, une couche d'écriture par agent, via FUSE.
-//! Usage : tsrc-fs <base> <upper> <mountpoint>
+//! A shared read-only base and one writable layer per agent, over FUSE.
+//! Usage: tsrc-fs <base> <upper> <mountpoint>
 use fuser::{
     FileAttr, FileType, Filesystem, MountOption, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
-    ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, ReplyXattr, Request, TimeOrNow,
+    ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, ReplyXattr, Request, Session, TimeOrNow,
 };
+use nix::mount::{umount2, MntFlags};
+use nix::sys::prctl::set_pdeathsig;
+use nix::sys::resource::{getrlimit, setrlimit, Resource};
+use nix::sys::signal::{SigSet, Signal};
+use nix::sys::stat::{mknod, Mode, SFlag};
+use nix::unistd::getppid;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-// Toutes les écritures passent par ce processus : le cache du noyau reste cohérent.
-/// Une suppression d'un fichier de la base est enregistrée dans la couche : `<dossier>/.wh.<nom>`.
+// Every write goes through this process: the kernel cache stays coherent.
+/// A deleted base entry is recorded in the layer as `<dir>/.wh.<name>`. A base directory deleted then created again
+/// is opaque: its new copy holds one such marker per base entry.
 const WH: &str = ".wh.";
 
 fn wh_marker(rel: &Path) -> PathBuf {
@@ -46,7 +53,7 @@ struct Layered {
     whiteouts: HashSet<PathBuf>,
     handles: HashMap<u64, File>,
     next_fh: u64,
-    /// Sans open côté noyau : un descripteur par inode, `true` s'il vise la couche d'écriture.
+    /// The kernel sends no open: one descriptor per inode, `true` if it points into the writable layer.
     fds: HashMap<u64, (File, bool)>,
 }
 
@@ -88,7 +95,7 @@ impl Layered {
         rel.ancestors().any(|a| self.whiteouts.contains(a))
     }
 
-    /// Chemin réel : la couche de l'agent d'abord, puis la base.
+    /// The real path: the agent's layer first, then the base.
     fn real(&self, rel: &Path) -> Option<PathBuf> {
         let u = self.upper.join(rel);
         if u.symlink_metadata().is_ok() {
@@ -170,6 +177,112 @@ impl Layered {
         let md = real.symlink_metadata().ok()?;
         let ino = self.ino_for(rel);
         Some(to_attr(ino, &md))
+    }
+
+    /// The merged listing of directory `rel`: the agent's entries, then the base entries it has not deleted.
+    fn entries(&self, rel: &Path) -> Vec<(OsString, FileType)> {
+        let mut names = Vec::new();
+        let mut seen = HashSet::new();
+        let upper_dir = self.upper.join(rel);
+        let base_dir = (!self.hidden(rel)).then(|| self.base.join(rel));
+        for dir in std::iter::once(Some(upper_dir))
+            .chain(std::iter::once(base_dir))
+            .flatten()
+        {
+            let Ok(rd) = fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let n = e.file_name();
+                if n.as_encoded_bytes().starts_with(WH.as_bytes())
+                    || !seen.insert(n.clone())
+                    || self.whiteouts.contains(&rel.join(&n))
+                {
+                    continue;
+                }
+                let ft = match e.file_type() {
+                    Ok(t) => kind(t),
+                    _ => FileType::RegularFile,
+                };
+                names.push((n, ft));
+            }
+        }
+        names
+    }
+
+    /// Hide every base entry of `rel` that its new upper copy does not hold: the directory was deleted and created
+    /// again, so the old base content must not show through.
+    fn make_opaque(&mut self, rel: &Path) -> std::io::Result<()> {
+        let Ok(rd) = fs::read_dir(self.base.join(rel)) else {
+            return Ok(());
+        };
+        for e in rd {
+            let child = rel.join(e?.file_name());
+            if self.upper.join(&child).symlink_metadata().is_err() {
+                File::create(self.upper.join(wh_marker(&child)))?;
+                self.whiteouts.insert(child);
+            }
+        }
+        Ok(())
+    }
+
+    /// `rel` was deleted in the agent's layer and its base copy, if any, is a directory.
+    fn hides_base_dir(&self, rel: &Path) -> bool {
+        self.whiteouts.contains(rel) && self.base.join(rel).is_dir()
+    }
+
+    fn mkdir_path(&mut self, rel: &Path, mode: u32) -> std::io::Result<()> {
+        let opaque = self.hides_base_dir(rel);
+        self.ensure_parent(rel)?;
+        let u = self.upper.join(rel);
+        fs::create_dir(&u)?;
+        let _ = fs::set_permissions(&u, fs::Permissions::from_mode(mode));
+        if opaque {
+            self.make_opaque(rel)?;
+        }
+        Ok(())
+    }
+
+    /// `unlink(2)`: anything but a directory.
+    fn unlink_path(&mut self, rel: &Path) -> Result<(), i32> {
+        let real = self.real(rel).ok_or(libc::ENOENT)?;
+        if real.symlink_metadata().map_err(errno)?.is_dir() {
+            return Err(libc::EISDIR);
+        }
+        self.drop_entry(rel)
+    }
+
+    /// `rmdir(2)`: a directory whose merged view is empty.
+    fn rmdir_path(&mut self, rel: &Path) -> Result<(), i32> {
+        let real = self.real(rel).ok_or(libc::ENOENT)?;
+        if !real.symlink_metadata().map_err(errno)?.is_dir() {
+            return Err(libc::ENOTDIR);
+        }
+        if !self.entries(rel).is_empty() {
+            return Err(libc::ENOTEMPTY);
+        }
+        self.drop_entry(rel)?;
+        // The directory's own whiteout now hides its whole base subtree.
+        self.whiteouts.retain(|w| w == rel || !w.starts_with(rel));
+        Ok(())
+    }
+
+    /// Remove `rel` from the agent's layer and hide its base copy. A directory holds nothing but markers here.
+    fn drop_entry(&mut self, rel: &Path) -> Result<(), i32> {
+        if let Some(ino) = self.inos.get(rel) {
+            self.fds.remove(ino);
+        }
+        let u = self.upper.join(rel);
+        if let Ok(md) = u.symlink_metadata() {
+            let r = if md.is_dir() {
+                fs::remove_dir_all(&u)
+            } else {
+                fs::remove_file(&u)
+            };
+            r.map_err(errno)?;
+        }
+        if self.base.join(rel).symlink_metadata().is_ok() && !self.hidden(rel) {
+            self.add_whiteout(rel).map_err(errno)?;
+        }
+        Ok(())
     }
 }
 
@@ -342,12 +455,10 @@ impl Filesystem for Layered {
         if let Err(e) = self.ensure_parent(&rel) {
             return reply.error(errno(e));
         }
-        let Ok(c) = std::ffi::CString::new(self.upper.join(&rel).as_os_str().as_bytes()) else {
-            return reply.error(libc::EINVAL);
-        };
-        // SAFETY: a valid C string; mknod does not keep the pointer.
-        if unsafe { libc::mknod(c.as_ptr(), mode & !umask, libc::dev_t::from(rdev)) } != 0 {
-            return reply.error(errno(std::io::Error::last_os_error()));
+        let kind = SFlag::from_bits_truncate(mode & libc::S_IFMT);
+        let perm = Mode::from_bits_truncate(mode & !umask & 0o7777);
+        if let Err(e) = mknod(&self.upper.join(&rel), kind, perm, libc::dev_t::from(rdev)) {
+            return reply.error(e as i32);
         }
         match self.attr(&rel) {
             Some(a) => reply.entry(&TTL, &a, 0),
@@ -451,14 +562,9 @@ impl Filesystem for Layered {
             return reply.error(libc::ENOENT);
         };
         let rel = p.join(name);
-        if let Err(e) = self.ensure_parent(&rel) {
+        if let Err(e) = self.mkdir_path(&rel, mode) {
             return reply.error(errno(e));
         }
-        let u = self.upper.join(&rel);
-        if let Err(e) = fs::create_dir(&u) {
-            return reply.error(errno(e));
-        }
-        let _ = fs::set_permissions(&u, fs::Permissions::from_mode(mode));
         match self.attr(&rel) {
             Some(a) => reply.entry(&TTL, &a, 0),
             None => reply.error(libc::EIO),
@@ -466,11 +572,23 @@ impl Filesystem for Layered {
     }
 
     fn unlink(&mut self, _r: &Request, parent: u64, name: &OsStr, reply: ReplyEmpty) {
-        self.remove(parent, name, reply)
+        let Some(p) = self.rel(parent) else {
+            return reply.error(libc::ENOENT);
+        };
+        match self.unlink_path(&p.join(name)) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
     }
 
     fn rmdir(&mut self, _r: &Request, parent: u64, name: &OsStr, reply: ReplyEmpty) {
-        self.remove(parent, name, reply)
+        let Some(p) = self.rel(parent) else {
+            return reply.error(libc::ENOENT);
+        };
+        match self.rmdir_path(&p.join(name)) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
     }
 
     fn symlink(
@@ -514,6 +632,7 @@ impl Filesystem for Layered {
         if self.real(&from).is_none() {
             return reply.error(libc::ENOENT);
         }
+        let opaque = self.hides_base_dir(&to);
         let res = (|| -> std::io::Result<()> {
             if self.base.join(&from).symlink_metadata().is_ok()
                 && self.upper.join(&from).symlink_metadata().is_err()
@@ -528,12 +647,15 @@ impl Filesystem for Layered {
             if self.base.join(&from).symlink_metadata().is_ok() {
                 self.add_whiteout(&from)?;
             }
+            if opaque && self.upper.join(&to).is_dir() {
+                self.make_opaque(&to)?;
+            }
             Ok(())
         })();
         if let Err(e) = res {
             return reply.error(errno(e));
         }
-        // Les inodes du sous-arbre déplacé pointent désormais vers le nouveau chemin.
+        // The inodes of the moved subtree now point at the new path.
         let moved: Vec<(PathBuf, u64)> = self
             .inos
             .iter()
@@ -543,7 +665,7 @@ impl Filesystem for Layered {
         for (old, ino) in moved {
             self.fds.remove(&ino);
             let rest = old.strip_prefix(&from).unwrap();
-            // `join("")` ajouterait un `/` final : le fichier deviendrait introuvable.
+            // `join("")` would add a trailing `/`: the file could no longer be found.
             let new = if rest.as_os_str().is_empty() {
                 to.clone()
             } else {
@@ -557,7 +679,7 @@ impl Filesystem for Layered {
     }
 
     fn open(&mut self, _r: &Request, _ino: u64, _flags: i32, reply: ReplyOpen) {
-        // ENOSYS : le noyau n'enverra plus ni open ni release (lecture et écriture par inode).
+        // ENOSYS: the kernel stops sending open and release (reads and writes go by inode).
         reply.error(libc::ENOSYS)
     }
 
@@ -653,7 +775,7 @@ impl Filesystem for Layered {
     }
 
     fn flush(&mut self, _r: &Request, _ino: u64, _fh: u64, _l: u64, reply: ReplyEmpty) {
-        // ENOSYS : le noyau n'enverra plus de flush à chaque close.
+        // ENOSYS: the kernel stops sending a flush on every close.
         reply.error(libc::ENOSYS)
     }
 
@@ -684,7 +806,7 @@ impl Filesystem for Layered {
     }
 
     fn opendir(&mut self, _r: &Request, _ino: u64, _flags: i32, reply: ReplyOpen) {
-        // Le noyau garde le listing en cache ; il est invalidé à chaque modification passée par FUSE.
+        // The kernel caches the listing; every change made through FUSE invalidates it.
         reply.opened(
             0,
             fuser::consts::FOPEN_CACHE_DIR | fuser::consts::FOPEN_KEEP_CACHE,
@@ -702,30 +824,7 @@ impl Filesystem for Layered {
         let Some(p) = self.rel(ino) else {
             return reply.error(libc::ENOENT);
         };
-        let mut names: Vec<(std::ffi::OsString, FileType)> = Vec::new();
-        let mut seen = HashSet::new();
-        let upper_dir = self.upper.join(&p);
-        let base_dir = (!self.hidden(&p)).then(|| self.base.join(&p));
-        for dir in std::iter::once(Some(upper_dir))
-            .chain(std::iter::once(base_dir))
-            .flatten()
-        {
-            let Ok(rd) = fs::read_dir(&dir) else { continue };
-            for e in rd.flatten() {
-                let n = e.file_name();
-                if n.as_encoded_bytes().starts_with(WH.as_bytes())
-                    || !seen.insert(n.clone())
-                    || self.whiteouts.contains(&p.join(&n))
-                {
-                    continue;
-                }
-                let ft = match e.file_type() {
-                    Ok(t) => kind(t),
-                    _ => FileType::RegularFile,
-                };
-                names.push((n, ft));
-            }
-        }
+        let names = self.entries(&p);
         let mut entries = vec![
             (ino, FileType::Directory, ".".into()),
             (ino, FileType::Directory, "..".into()),
@@ -737,38 +836,6 @@ impl Filesystem for Layered {
         for (i, (ino, ft, name)) in entries.into_iter().enumerate().skip(offset as usize) {
             if reply.add(ino, (i + 1) as i64, ft, &name) {
                 break;
-            }
-        }
-        reply.ok()
-    }
-}
-
-impl Layered {
-    fn remove(&mut self, parent: u64, name: &OsStr, reply: ReplyEmpty) {
-        let Some(p) = self.rel(parent) else {
-            return reply.error(libc::ENOENT);
-        };
-        let rel = p.join(name);
-        if self.real(&rel).is_none() {
-            return reply.error(libc::ENOENT);
-        }
-        if let Some(ino) = self.inos.get(&rel) {
-            self.fds.remove(ino);
-        }
-        let u = self.upper.join(&rel);
-        if let Ok(md) = u.symlink_metadata() {
-            let r = if md.is_dir() {
-                fs::remove_dir_all(&u)
-            } else {
-                fs::remove_file(&u)
-            };
-            if let Err(e) = r {
-                return reply.error(errno(e));
-            }
-        }
-        if self.base.join(&rel).symlink_metadata().is_ok() {
-            if let Err(e) = self.add_whiteout(&rel) {
-                return reply.error(errno(e));
             }
         }
         reply.ok()
@@ -797,20 +864,148 @@ fn main() {
         eprintln!("usage: tsrc-fs <base> <upper> <mountpoint>");
         std::process::exit(2);
     }
-    // Un descripteur ouvert par fichier lu : relever la limite au maximum autorisé.
-    unsafe {
-        let mut l = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        libc::getrlimit(libc::RLIMIT_NOFILE, &mut l);
-        l.rlim_cur = l.rlim_max;
-        libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+    // Termination signals wait for one thread, which unmounts: blocked before any thread or mount exists.
+    let signals = SigSet::from_iter([Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP]);
+    if let Err(e) = signals.thread_block() {
+        fail(&format!("block signals: {e}"));
+    }
+    // Exit with the process that started this one: an orphaned server would keep the mount and its namespace alive.
+    let parent = getppid();
+    if let Err(e) = set_pdeathsig(Signal::SIGTERM) {
+        fail(&format!("set the parent death signal: {e}"));
+    }
+    if getppid() != parent {
+        fail("the parent exited before the mount");
+    }
+    // One open descriptor per file read: raise the limit to the maximum allowed.
+    if let Ok((_, max)) = getrlimit(Resource::RLIMIT_NOFILE) {
+        let _ = setrlimit(Resource::RLIMIT_NOFILE, max, max);
     }
     let fs = Layered::new(a[1].clone().into(), a[2].clone().into());
     let opts = [
         MountOption::FSName("tsrc".into()),
         MountOption::DefaultPermissions,
     ];
-    fuser::mount2(fs, &a[3], &opts).unwrap();
+    let mut session = match Session::new(fs, &a[3], &opts) {
+        Ok(s) => s,
+        Err(e) => fail(&format!("mount {}: {e}", a[3])),
+    };
+    let mut unmounter = session.unmount_callable();
+    let target = PathBuf::from(&a[3]);
+    std::thread::spawn(move || {
+        if signals.wait().is_ok() {
+            // Detach even while a process still works inside; outside a user namespace, fusermount does it.
+            let _ = umount2(&target, MntFlags::MNT_DETACH);
+            let _ = unmounter.unmount();
+            std::process::exit(0);
+        }
+    });
+    if let Err(e) = session.run() {
+        fail(&format!("serve {}: {e}", a[3]));
+    }
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("tsrc-fs: {msg}");
+    std::process::exit(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A base with `src/a`, `src/b` and `src/sub/c`, and an empty agent layer, in a fresh temporary directory.
+    fn layered() -> (PathBuf, Layered) {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "tsrc-fs-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("base/src/sub")).unwrap();
+        fs::create_dir_all(root.join("upper")).unwrap();
+        for f in ["src/a", "src/b", "src/sub/c"] {
+            fs::write(root.join("base").join(f), f).unwrap();
+        }
+        let l = Layered::new(root.join("base"), root.join("upper"));
+        (root, l)
+    }
+
+    fn names(l: &Layered, rel: &str) -> Vec<String> {
+        let mut v: Vec<String> = l
+            .entries(Path::new(rel))
+            .into_iter()
+            .map(|(n, _)| n.to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn rmdir_refuses_a_directory_with_base_entries() {
+        let (root, mut l) = layered();
+        assert_eq!(l.unlink_path(Path::new("src/a")), Ok(()));
+        // Git removes a file, then tries each parent: the first non-empty one must stop it.
+        assert_eq!(l.rmdir_path(Path::new("src")), Err(libc::ENOTEMPTY));
+        assert_eq!(names(&l, "src"), ["b", "sub"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rmdir_refuses_a_directory_with_agent_entries() {
+        let (root, mut l) = layered();
+        l.mkdir_path(Path::new("new"), 0o755).unwrap();
+        fs::write(root.join("upper/new/f"), "").unwrap();
+        assert_eq!(l.rmdir_path(Path::new("new")), Err(libc::ENOTEMPTY));
+        fs::remove_file(root.join("upper/new/f")).unwrap();
+        assert_eq!(l.rmdir_path(Path::new("new")), Ok(()));
+        assert!(l.real(Path::new("new")).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unlink_and_rmdir_check_the_kind() {
+        let (root, mut l) = layered();
+        assert_eq!(l.unlink_path(Path::new("src")), Err(libc::EISDIR));
+        assert_eq!(l.rmdir_path(Path::new("src/a")), Err(libc::ENOTDIR));
+        assert_eq!(l.unlink_path(Path::new("src/nope")), Err(libc::ENOENT));
+        assert_eq!(l.rmdir_path(Path::new("nope")), Err(libc::ENOENT));
+        assert_eq!(names(&l, "src"), ["a", "b", "sub"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rmdir_of_an_emptied_base_directory_hides_it() {
+        let (root, mut l) = layered();
+        l.unlink_path(Path::new("src/sub/c")).unwrap();
+        assert_eq!(l.rmdir_path(Path::new("src/sub")), Ok(()));
+        assert!(l.real(Path::new("src/sub")).is_none());
+        assert_eq!(names(&l, "src"), ["a", "b"]);
+        // A new server reads the same state back from the layer.
+        let again = Layered::new(root.join("base"), root.join("upper"));
+        assert!(again.real(Path::new("src/sub")).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_recreated_base_directory_is_empty() {
+        let (root, mut l) = layered();
+        for f in ["src/a", "src/b", "src/sub/c"] {
+            l.unlink_path(Path::new(f)).unwrap();
+        }
+        l.rmdir_path(Path::new("src/sub")).unwrap();
+        l.rmdir_path(Path::new("src")).unwrap();
+        l.mkdir_path(Path::new("src"), 0o755).unwrap();
+        assert!(names(&l, "src").is_empty());
+        assert!(l.real(Path::new("src/a")).is_none());
+        assert!(l.real(Path::new("src/sub/c")).is_none());
+        // It stays empty for a new server, and can be removed again.
+        let mut again = Layered::new(root.join("base"), root.join("upper"));
+        assert!(names(&again, "src").is_empty());
+        assert_eq!(again.rmdir_path(Path::new("src")), Ok(()));
+        assert!(again.real(Path::new("src")).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

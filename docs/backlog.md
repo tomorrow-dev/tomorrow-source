@@ -95,7 +95,7 @@ the nice-to-haves go to 0.2.
   limits; admission waits forever when the threshold exceeds the machine's memory; `integrate` reads its policy from
   the agent's commit (read `tsrc.toml` from the target, add a verification timeout, report a lost compare-and-swap
   as an outcome); `Layer` accepts `..`.
-- **F3, FUSE backend, experimental**: `rmdir` and `unlink` remove non-empty directories (return `ENOTEMPTY`,
+- **F3, FUSE backend, experimental**: **done** (2026-12-14). `rmdir` and `unlink` remove non-empty directories (return `ENOTEMPTY`,
   `EISDIR`, `ENOTDIR`); servers outlive their parent (unmount when it dies, kill and wait on every error path); no
   panic on a failed mount; English comments. `tsrc ws switch` is documented as experimental; `forget` and rename flags
   go to 0.2.
