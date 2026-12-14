@@ -41,6 +41,16 @@ Named workspaces live in the repository's state root, `<git-common-dir>/tsrc/`
 ([ADR 0005](../adr/0005-per-repository-state-root.md)); explicit paths still work in every command. `hold`
 and `run` warn on stderr when a layer was warmed for other lockfiles than the workspace's base.
 
+Resources and isolation, so agent instructions carry none of it:
+
+- **One budget per workspace**: `hold --cpu 400% --memory 6G` puts the holder in a systemd user slice with those
+  limits, and every `exec` into the workspace runs in a scope of that slice, so an agent's parallel builds share
+  them. Over the memory limit, the kernel kills the agent's process, not the machine's.
+- **Admission**: an `exec` whose command line contains a pattern of `[admission] heavy` in `tsrc.toml` (or that has
+  `--heavy`) waits for one of `slots` machine-wide slots and for `min_available` memory, and says so once on stderr.
+- **Environment**: `[env]` in `tsrc.toml` sets variables in every `run` and `exec`; `${ws}` and `${ws_index}` give
+  each workspace its own test database, Redis index or test cache.
+
 ## Renaming a directory from the base
 
 On overlayfs, `mv dir` works (coreutils copies when `rename` returns `EXDEV`), and so does renaming a directory the

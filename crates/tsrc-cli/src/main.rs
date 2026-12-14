@@ -1,9 +1,10 @@
 //! `tsrc`: workspaces for coding agents.
 
 use std::ffi::OsString;
-use std::io::{BufRead as _, BufReader};
+use std::fmt::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::process::CommandExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -95,14 +96,24 @@ enum Ws {
         /// Return once the workspace is mounted, leaving the holder in the background.
         #[arg(long)]
         detach: bool,
+        /// CPU budget of the workspace, shared by the holder and every `exec` into it, as systemd's `CPUQuota`.
+        #[arg(long)]
+        cpu: Option<String>,
+        /// Memory budget of the workspace, shared like `--cpu`, as systemd's `MemoryMax`: `4G`.
+        #[arg(long)]
+        memory: Option<String>,
     },
-    /// Run a command as the real user inside a workspace that `tsrc ws hold` keeps mounted.
+    /// Run a command as the real user inside a workspace that `tsrc ws hold` keeps mounted, within the workspace's
+    /// budget, with the `[env]` of its tsrc.toml. Heavy commands first wait for admission (`[admission]`).
     Exec {
         /// The workspace's name, or the pid printed by `tsrc ws hold`.
         #[arg(value_name = "NAME|PID")]
         holder: String,
         #[command(flatten)]
         at: At,
+        /// Wait for a slot and for free memory first, as for the `[admission] heavy` commands of tsrc.toml.
+        #[arg(long)]
+        heavy: bool,
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         cmd: Vec<OsString>,
     },
@@ -300,6 +311,9 @@ fn create(target: &str, rev: Option<String>, branch: Option<&str>, at: &At, snap
         let _ = Command::new(std::env::current_exe()?).args(["ws", "destroy"]).arg(&ws.dir).status();
         return Err(e);
     }
+    if is_name(target) {
+        state.allocate_index(target)?;
+    }
     // Stat every file once inside the workspace, so `git status` starts from a clean, fast index.
     Command::new(std::env::current_exe()?)
         .args(["ws", "run"])
@@ -312,7 +326,7 @@ fn create(target: &str, rev: Option<String>, branch: Option<&str>, at: &At, snap
     Ok(())
 }
 
-fn print_summary(s: &Summary, details: bool) {
+fn summary_text(s: &Summary, details: bool) -> String {
     let name = s.name.clone().unwrap_or_else(|| s.dir.display().to_string());
     let branch = s.branch.clone().unwrap_or_else(|| format!("({})", &s.head[..s.head.len().min(12)]));
     let holder = s.holder.map_or_else(|| "-".to_owned(), |p| p.to_string());
@@ -329,17 +343,25 @@ fn print_summary(s: &Summary, details: bool) {
         })
         .collect();
     let layers = if layers.is_empty() { "-".to_owned() } else { layers.join(",") };
-    println!("{name:<20} {branch:<28} {:>5} {:>7} {holder:>8} {layers}", s.ahead, s.changed.len());
+    let mut text = format!("{name:<20} {branch:<28} {:>5} {:>7} {holder:>8} {layers}", s.ahead, s.changed.len());
     if details {
         for p in &s.changed {
-            println!("  {}", p.display());
+            let _ = write!(text, "\n  {}", p.display());
         }
     }
+    text
 }
 
 const LIST_HEADER: &str = "NAME                 BRANCH                       AHEAD CHANGED   HOLDER LAYERS";
 
-fn hold(target: &str, at: &At, extra: &[String], detach: bool) -> Result<ExitCode> {
+fn hold(
+    target: &str,
+    at: &At,
+    extra: &[String],
+    detach: bool,
+    cpu: Option<&str>,
+    memory: Option<&str>,
+) -> Result<ExitCode> {
     let all = layers(extra)?;
     let (ws, named) = at.open(target)?;
     if let Some((state, name)) = &named
@@ -349,6 +371,11 @@ fn hold(target: &str, at: &At, extra: &[String], detach: bool) -> Result<ExitCod
     }
     if detach {
         return hold_detached();
+    }
+    if (cpu.is_some() || memory.is_some()) && std::env::var_os("TSRC_SCOPED").is_none() {
+        let slice = budget_slice(&ws, named.as_ref().map(|(_, n)| n.as_str()), cpu, memory)?;
+        let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        return in_scope(&slice, &args);
     }
     warn_stale(&ws, &all);
     let work = work();
@@ -369,7 +396,7 @@ fn hold(target: &str, at: &At, extra: &[String], detach: bool) -> Result<ExitCod
     })? {}
 }
 
-fn exec(holder: &str, at: &At, cmd: &[OsString]) -> Result<ExitCode> {
+fn exec(holder: &str, at: &At, heavy: bool, cmd: &[OsString]) -> Result<ExitCode> {
     let pid = if let Ok(pid) = holder.parse::<u32>() {
         pid
     } else {
@@ -378,22 +405,97 @@ fn exec(holder: &str, at: &At, cmd: &[OsString]) -> Result<ExitCode> {
             .holder(holder)
             .with_context(|| format!("workspace {holder} is not held: start `tsrc ws hold {holder} --detach` first"))?
     };
-    match tsrc_ws::exec(pid, &work(), cmd)? {}
+    let work = work();
+    let ws = tsrc_ws::holder_workspace(pid, &work)?;
+    // This same command again, by pid, once admitted or inside the budget.
+    let again: Vec<OsString> = ["ws".into(), "exec".into(), pid.to_string().into(), "--".into()]
+        .into_iter()
+        .chain(cmd.iter().cloned())
+        .collect();
+    if std::env::var_os("TSRC_ADMITTED").is_none() {
+        let config = ws.config()?;
+        let line = cmd.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ");
+        if heavy || config.admission.is_heavy(&line) {
+            let _slot = tsrc_ws::admission::admit(&config.admission)?;
+            let status = Command::new(std::env::current_exe()?).args(&again).env("TSRC_ADMITTED", "1").status()?;
+            return Ok(exit_code(status));
+        }
+    }
+    if std::env::var_os("TSRC_SCOPED").is_none()
+        && let Some(slice) = budget_of(pid)
+    {
+        return in_scope(&slice, &again);
+    }
+    let named = State::of_workspace(&ws).ok().and_then(|s| s.name_of(&ws));
+    let env = ws.env(named.as_deref())?;
+    match tsrc_ws::exec_env(pid, &work, cmd, &env)? {}
+}
+
+/// The systemd slice that carries a workspace's budget: every scope in it shares its limits. One per workspace
+/// directory; `-` is escaped, since it separates nested slices in unit names.
+fn budget_slice(ws: &Workspace, name: Option<&str>, cpu: Option<&str>, memory: Option<&str>) -> Result<String> {
+    use std::hash::{Hash, Hasher};
+    let dir = std::fs::canonicalize(&ws.dir)?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    dir.hash(&mut h);
+    let label = name.map_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), str::to_owned);
+    let label: String = label.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+    let slice = format!("tsrc_{label}_{:08x}.slice", h.finish() & 0xffff_ffff);
+    let mut set = Command::new("systemctl");
+    set.args(["--user", "set-property", "--runtime", &slice]);
+    if let Some(c) = cpu {
+        set.arg(format!("CPUQuota={c}"));
+    }
+    if let Some(m) = memory {
+        set.arg(format!("MemoryMax={m}")).arg("MemorySwapMax=0");
+    }
+    ensure!(set.status().context("systemctl --user")?.success(), "systemctl --user set-property {slice} failed");
+    Ok(slice)
+}
+
+/// The budget slice of process `pid`, if it runs in one.
+fn budget_of(pid: u32) -> Option<String> {
+    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let path = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?;
+    path.split('/')
+        .find(|c| c.starts_with("tsrc_") && Path::new(c).extension().is_some_and(|e| e == "slice"))
+        .map(str::to_owned)
+}
+
+/// Run `tsrc <args>` in a new systemd user scope inside `slice`, and exit with its code.
+fn in_scope(slice: &str, args: &[OsString]) -> Result<ExitCode> {
+    let status = Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect", &format!("--slice={slice}"), "--"])
+        .arg(std::env::current_exe()?)
+        .args(args)
+        .env("TSRC_SCOPED", "1")
+        .env("TSRC_ADMITTED", "1")
+        .status()
+        .context("systemd-run --user")?;
+    Ok(exit_code(status))
+}
+
+fn exit_code(status: std::process::ExitStatus) -> ExitCode {
+    ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1))
 }
 
 fn list(at: &At, json: bool) -> Result<ExitCode> {
     let state = at.state()?;
+    let mut out = std::io::stdout().lock();
+    let mut lines = Vec::new();
     if !json {
-        println!("{LIST_HEADER}");
+        lines.push(LIST_HEADER.to_owned());
     }
     for name in state.names()? {
         let ws = Workspace::open(state.workspace_dir(&name)?, work());
         let holder = state.holder(&name);
         let s = ws.summary(Some(name), holder)?;
-        if json {
-            println!("{}", s.to_json());
-        } else {
-            print_summary(&s, false);
+        lines.push(if json { s.to_json() } else { summary_text(&s, false) });
+    }
+    for line in lines {
+        // A reader that stops early (`| head`) is not an error.
+        if writeln!(out, "{line}").is_err() {
+            break;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -434,9 +536,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return limited(cpu.as_deref(), memory.as_deref());
             }
             let all = layers(&extra)?;
-            let (ws, _) = at.open(&target)?;
+            let (ws, named) = at.open(&target)?;
             warn_stale(&ws, &all);
-            let code = ws.run(&all, &cmd, &fuse_binary()?)?;
+            let env = ws.env(named.as_ref().map(|(_, n)| n.as_str()))?;
+            let code = ws.run_env(&all, &cmd, &fuse_binary()?, &env)?;
             Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
         }
         Ws::Refresh { target, rev, at, snapshot } => {
@@ -477,8 +580,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             at.open(&target)?.0.switch_to_fuse()?;
             Ok(ExitCode::SUCCESS)
         }
-        Ws::Hold { target, at, layers, detach } => hold(&target, &at, &layers, detach),
-        Ws::Exec { holder, at, cmd } => exec(&holder, &at, &cmd),
+        Ws::Hold { target, at, layers, detach, cpu, memory } => {
+            hold(&target, &at, &layers, detach, cpu.as_deref(), memory.as_deref())
+        }
+        Ws::Exec { holder, at, heavy, cmd } => exec(&holder, &at, heavy, &cmd),
         Ws::List { at, json } => list(&at, json),
         Ws::Status { target, at, json } => {
             let (ws, named) = at.open(&target)?;
@@ -491,7 +596,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("{}", s.to_json());
             } else {
                 println!("{LIST_HEADER}");
-                print_summary(&s, true);
+                println!("{}", summary_text(&s, true));
             }
             Ok(ExitCode::SUCCESS)
         }

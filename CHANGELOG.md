@@ -62,6 +62,11 @@ All notable changes to this project are documented in this file. The format foll
 - `tsrc ws list` and `tsrc ws status` (`--json`): branch, commits ahead, changed files, holder, and whether each build
   layer is fresh; `run` and `hold` warn when a layer was warmed for other lockfiles.
 
+- `tsrc ws hold --cpu --memory`: one budget per workspace, in a systemd user slice shared by the holder and every
+  `exec` into it.
+- `[env]` in `tsrc.toml`: per-workspace variables in `run`, `exec` and `warm`, with `${ws}` and `${ws_index}`.
+- `[admission]` in `tsrc.toml` and `tsrc ws exec --heavy`: heavy commands wait for a machine-wide slot and for free
+  memory before they start.
 ### Changed
 
 - `tsrc ws create <target> [rev] --repo <git-dir> --snapshot <dir>` replaces `tsrc ws create <repo> <rev> <snapshot>

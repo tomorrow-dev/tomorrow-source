@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 /// `tsrc.toml`, at the root of the repository.
@@ -18,6 +18,66 @@ pub struct Config {
     pub merge: Merge,
     #[serde(default)]
     pub build: Build,
+    /// Variables set in every command of a workspace, per workspace: `${ws}` and `${ws_index}` are replaced (see
+    /// [`Config::env_for`]). Isolates test databases, Redis indexes, test caches.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub admission: Admission,
+}
+
+/// Heavy commands wait for a machine-wide slot and for free memory before they start (`tsrc ws exec`).
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Admission {
+    /// Commands that are heavy wherever they appear in the command line, at the start of a word: `cargo test`,
+    /// `jest`. `tsrc ws exec --heavy` marks any command.
+    #[serde(default)]
+    pub heavy: Vec<String>,
+    /// Heavy commands that may run at once on the machine; default: a quarter of the cores.
+    pub slots: Option<usize>,
+    /// Memory that must be available before a heavy command starts, as `512M` or `4G`; default: `4G`.
+    pub min_available: Option<String>,
+}
+
+impl Admission {
+    /// Whether `command` (its words joined by spaces) contains one of the heavy patterns at the start of a word.
+    #[must_use]
+    pub fn is_heavy(&self, command: &str) -> bool {
+        self.heavy.iter().filter(|p| !p.is_empty()).any(|p| {
+            command.match_indices(p.as_str()).any(|(i, _)| {
+                let before = command[..i].chars().next_back();
+                let after = command[i + p.len()..].chars().next();
+                let boundary = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+                boundary(before) && boundary(after)
+            })
+        })
+    }
+
+    /// The memory threshold in bytes.
+    ///
+    /// # Errors
+    /// If `min_available` is not a size.
+    pub fn min_available_bytes(&self) -> Result<u64> {
+        self.min_available.as_deref().map_or(Ok(4 << 30), parse_size)
+    }
+}
+
+/// A size as systemd writes them: a number of bytes, or with a `K`, `M`, `G` or `T` suffix (powers of 1024).
+///
+/// # Errors
+/// If the text is not a size.
+pub fn parse_size(text: &str) -> Result<u64> {
+    let t = text.trim();
+    let (num, shift) = match t.chars().last() {
+        Some('K' | 'k') => (&t[..t.len() - 1], 10),
+        Some('M' | 'm') => (&t[..t.len() - 1], 20),
+        Some('G' | 'g') => (&t[..t.len() - 1], 30),
+        Some('T' | 't') => (&t[..t.len() - 1], 40),
+        _ => (t, 0),
+    };
+    let n: u64 = num.trim().parse().with_context(|| format!("`{text}` is not a size such as 512M or 4G"))?;
+    n.checked_mul(1 << shift).with_context(|| format!("`{text}` is too large"))
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -66,6 +126,38 @@ impl Config {
     /// If the text is not valid TOML or has unknown keys.
     pub fn parse(text: &str) -> Result<Self> {
         Ok(toml::from_str(text)?)
+    }
+
+    /// The `[env]` variables of workspace `ws`, whose index is `index`: `${ws}` becomes the name and `${ws_index}` the
+    /// index. Any other `${...}` is an error, so a typo does not reach a database URL unnoticed.
+    ///
+    /// # Errors
+    /// If a value uses an unknown template, or `${ws_index}` while the workspace has no index.
+    pub fn env_for(&self, ws: &str, index: Option<u32>) -> Result<Vec<(String, String)>> {
+        self.env
+            .iter()
+            .map(|(k, v)| {
+                let mut out = String::new();
+                let mut rest = v.as_str();
+                while let Some(i) = rest.find("${") {
+                    out.push_str(&rest[..i]);
+                    let end = rest[i..].find('}').with_context(|| format!("[env] {k}: unclosed `${{`"))?;
+                    match &rest[i + 2..i + end] {
+                        "ws" => out.push_str(ws),
+                        "ws_index" => {
+                            let n = index.with_context(|| {
+                                format!("[env] {k}: ${{ws_index}} needs a named workspace (tsrc ws create <name>)")
+                            })?;
+                            out.push_str(&n.to_string());
+                        }
+                        other => bail!("[env] {k}: unknown template ${{{other}}}: only ${{ws}} and ${{ws_index}}"),
+                    }
+                    rest = &rest[i + end + 1..];
+                }
+                out.push_str(rest);
+                Ok((k.clone(), out))
+            })
+            .collect()
     }
 
     /// Load `tsrc.toml` from the repository root; defaults if there is none.
@@ -163,6 +255,43 @@ mod tests {
             c.build.layer,
             [BuildLayer { dir: "target".into(), warm: "cargo test --no-run".into(), key: vec!["Cargo.lock".into()] }]
         );
+    }
+
+    #[test]
+    fn expands_env() {
+        let c = Config::parse(
+            "[env]\nDATABASE_URL = \"postgres://localhost/test_${ws}\"\nREDIS_DB = \"${ws_index}\"\nPLAIN = \"x\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            c.env_for("agent-1", Some(3)).unwrap(),
+            [
+                ("DATABASE_URL".into(), "postgres://localhost/test_agent-1".into()),
+                ("PLAIN".into(), "x".into()),
+                ("REDIS_DB".into(), "3".into())
+            ]
+        );
+        assert!(c.env_for("agent-1", None).is_err(), "no index, no ${{ws_index}}");
+        let typo = Config::parse("[env]\nA = \"${wss}\"\n").unwrap();
+        assert!(typo.env_for("w", Some(1)).is_err());
+        assert!(Config::parse("[env]\nA = \"${ws\"\n").unwrap().env_for("w", None).is_err());
+    }
+
+    #[test]
+    fn admission() {
+        let a = Config::parse("[admission]\nheavy = [\"cargo test\", \"jest\"]\nslots = 2\nmin_available = \"512M\"\n")
+            .unwrap()
+            .admission;
+        assert_eq!(a.slots, Some(2));
+        assert_eq!(a.min_available_bytes().unwrap(), 512 << 20);
+        assert!(a.is_heavy("cargo test -q"));
+        assert!(a.is_heavy("bash -c cd app && npx jest --ci"));
+        assert!(!a.is_heavy("cargo testify"));
+        assert!(!a.is_heavy("git log --grep=jest-like"));
+        assert!(!a.is_heavy("ls"));
+        assert_eq!(Admission::default().min_available_bytes().unwrap(), 4 << 30);
+        assert_eq!(parse_size("1024").unwrap(), 1024);
+        assert!(parse_size("4X").is_err());
     }
 
     #[test]

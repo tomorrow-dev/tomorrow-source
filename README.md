@@ -112,8 +112,10 @@ LAYERS=$(tsrc ws warm .git main /tmp/snap-main /tmp/warm)   # warm builds from t
 tsrc ws run     agent-1 --layer "$LAYERS" --cpu 200% --memory 4G -- claude -p "…"   # at /tmp/tsrc-work
 tsrc ws refresh agent-1 main      # follow main if no file overlaps
 tsrc ws switch  agent-1           # move to FUSE, to rename a directory that comes from the base
-tsrc ws hold    agent-1 --detach  # keep it mounted for host processes: prints <pid>, /proc/<pid>/root/tmp/tsrc-work
-tsrc ws exec    agent-1 -- cargo test   # run inside the held workspace, at the shared path
+tsrc ws hold    agent-1 --detach --cpu 400% --memory 6G   # keep it mounted for host processes, within one budget:
+                                  # prints <pid>, /proc/<pid>/root/tmp/tsrc-work
+tsrc ws exec    agent-1 -- cargo test   # inside the held workspace and its budget, with its [env]; heavy commands
+                                  # ([admission] in tsrc.toml, or --heavy) first wait for a slot and free memory
 tsrc ws list                      # branch, commits ahead, changed files, holder, layers fresh or stale (--json)
 tsrc ws status  agent-1           # the same for one workspace, with its changed paths
 tsrc ws destroy agent-1           # refused while held
@@ -141,6 +143,15 @@ drivers = { "*.rs" = "mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P" }  
 dir = "target"
 warm = "cargo test --no-run"
 key = ["Cargo.lock", "rust-toolchain.toml"]   # redo the warm build only when these change
+
+[env]                               # per workspace, in run and exec: ${ws} is its name, ${ws_index} a small integer
+DATABASE_URL = "postgres://localhost/app_test_${ws}"
+REDIS_URL = "redis://localhost/${ws_index}"
+
+[admission]                         # these wait for one of `slots` and for free memory before they start
+heavy = ["cargo build", "cargo test", "jest"]
+slots = 4                           # default: a quarter of the cores
+min_available = "4G"                # default
 ```
 
 Conformance with a normal checkout: 23/24 behaviours on overlayfs (renaming a directory from the base needs
