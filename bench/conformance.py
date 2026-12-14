@@ -6,6 +6,7 @@ base). Each test exercises a filesystem behaviour that tools in every language d
 returns a comparable value. The driver compares the outputs from a normal copy and from a
 tomorrow-source workspace: any difference is a defect.
 """
+
 import ctypes
 import fcntl
 import json
@@ -102,15 +103,20 @@ def inode_stable_across_reopen():
 def symlinks():
     os.symlink("file.txt", "base/rel-link")
     os.symlink(os.path.abspath("base/file.txt"), "base/abs-link")
-    return [open("base/rel-link").read() == open("base/file.txt").read(),
-            open("base/abs-link").read() == open("base/file.txt").read(), os.readlink("base/rel-link")]
+    return [
+        open("base/rel-link").read() == open("base/file.txt").read(),
+        open("base/abs-link").read() == open("base/file.txt").read(),
+        os.readlink("base/rel-link"),
+    ]
 
 
 @test
 def chmod_exec_bit():
     os.chmod("base/script.sh", 0o755)
-    return [oct(stat.S_IMODE(os.stat("base/script.sh").st_mode)),
-            subprocess.run(["./base/script.sh"], capture_output=True, text=True).stdout]
+    return [
+        oct(stat.S_IMODE(os.stat("base/script.sh").st_mode)),
+        subprocess.run(["./base/script.sh"], capture_output=True, text=True).stdout,
+    ]
 
 
 @test
@@ -226,7 +232,7 @@ def inotify_modify_event():
     names, i = [], 0
     while i < len(buf):
         _, mask, _, ln = struct.unpack_from("iIII", buf, i)
-        names.append(buf[i + 16:i + 16 + ln].rstrip(b"\0").decode())
+        names.append(buf[i + 16 : i + 16 + ln].rstrip(b"\0").decode())
         i += 16 + ln
     return sorted(set(names))
 

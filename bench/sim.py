@@ -14,6 +14,7 @@ Workspaces compared:
 Usage: sim.py <repo> --backend git|tsrc|overlay [--agents N] [--tasks K] [--batch B]
               [--think S] [--verify none|check] [--out file.jsonl]
 """
+
 import argparse
 import json
 import os
@@ -51,6 +52,7 @@ class Stats:
 
 # ---------------------------------------------------------------- repository and snapshots
 
+
 class Repo:
     def __init__(self, src, root, k):
         self.root = root
@@ -60,8 +62,11 @@ class Repo:
         self.tasks = []
         for c in reversed(shas[:k]):
             patch = sh(["git", "diff-tree", "-p", "--binary", f"{c}^", c], cwd=self.repo).stdout
-            files = sh(["git", "diff-tree", "--no-commit-id", "-r", "--name-only", c],
-                       cwd=self.repo).stdout.decode().split()
+            files = (
+                sh(["git", "diff-tree", "--no-commit-id", "-r", "--name-only", c], cwd=self.repo)
+                .stdout.decode()
+                .split()
+            )
             self.tasks.append({"id": c[:8], "patch": patch, "files": files})
         start = sh(["git", "rev-parse", f"{shas[k - 1]}^"], cwd=self.repo).stdout.decode().strip()
         self.integ = root / "integ"
@@ -88,8 +93,11 @@ class Repo:
                     sh(f"git -C {self.repo} archive {sha} | tar -x -C {d}")
                 else:
                     sh(["cp", "-al", str(prev), str(d)])
-                    changes = sh(["git", "diff", "--name-status", "--no-renames", self.last_snap, sha],
-                                 cwd=self.repo).stdout.decode().splitlines()
+                    changes = (
+                        sh(["git", "diff", "--name-status", "--no-renames", self.last_snap, sha], cwd=self.repo)
+                        .stdout.decode()
+                        .splitlines()
+                    )
                     keep = []
                     for line in changes:
                         st, path = line.split("\t", 1)
@@ -106,6 +114,7 @@ class Repo:
 
 # ---------------------------------------------------------------- workspaces
 
+
 def drop_ignored(repo, lower, paths):
     """Drop the new files that .gitignore excludes (build artifacts: node_modules, vendor,
     target, obj...). A file already present in the base is always kept."""
@@ -113,8 +122,13 @@ def drop_ignored(repo, lower, paths):
     if not new:
         return paths
     env = dict(os.environ, GIT_WORK_TREE=str(lower))
-    r = sh(["git", "check-ignore", "--no-index", "--stdin"], cwd=repo.repo, env=env,
-           inp="\n".join(new).encode(), check=False)
+    r = sh(
+        ["git", "check-ignore", "--no-index", "--stdin"],
+        cwd=repo.repo,
+        env=env,
+        inp="\n".join(new).encode(),
+        check=False,
+    )
     ignored = set(r.stdout.decode().splitlines())
     return [p for p in paths if p not in ignored]
 
@@ -137,8 +151,15 @@ def commit_from_layer(repo, base_sha, upper, is_whiteout, lower):
     sh(["git", "read-tree", base_sha], cwd=repo.repo, env=env)
     lines = []
     if adds:
-        shas = sh(["git", "hash-object", "-w", "--stdin-paths"], cwd=repo.repo,
-                  inp="\n".join(str(upper / a) for a in adds).encode()).stdout.decode().split()
+        shas = (
+            sh(
+                ["git", "hash-object", "-w", "--stdin-paths"],
+                cwd=repo.repo,
+                inp="\n".join(str(upper / a) for a in adds).encode(),
+            )
+            .stdout.decode()
+            .split()
+        )
         for a, h in zip(adds, shas, strict=True):
             mode = "100755" if os.access(upper / a, os.X_OK) else "100644"
             lines.append(f"{mode} {h}\t{a}")
@@ -199,6 +220,7 @@ class TsrcWs:
     def changeset(self, ws):
         def wh(path, name):
             return (name.startswith(".wh."), name[4:])
+
         return commit_from_layer(self.repo, ws["sha"], ws["upper"], wh, ws["lower"])
 
     def destroy(self, ws):
@@ -213,6 +235,7 @@ class TsrcWs:
 
 class OverlayWs:
     """overlayfs in a user namespace: the mount lives only as long as the command."""
+
     name = "overlay"
 
     def __init__(self, repo, stats):
@@ -227,14 +250,17 @@ class OverlayWs:
 
     def run(self, ws, cmd, inp=None):
         c = cmd if isinstance(cmd, str) else " ".join(f"'{x}'" for x in cmd)
-        m = (f"mount -t overlay o -o lowerdir={ws['lower']},upperdir={ws['upper']},"
-             f"workdir={ws['work']},userxattr,volatile {ws['path']} && cd {ws['path']} && {c}")
+        m = (
+            f"mount -t overlay o -o lowerdir={ws['lower']},upperdir={ws['upper']},"
+            f"workdir={ws['work']},userxattr,volatile {ws['path']} && cd {ws['path']} && {c}"
+        )
         return sh(["unshare", "-rm", "sh", "-c", m], inp=inp, check=False)
 
     def changeset(self, ws):
         def wh(path, name):
             st = os.lstat(path)
             return (stat.S_ISCHR(st.st_mode) and st.st_rdev == 0, name)
+
         return commit_from_layer(self.repo, ws["sha"], ws["upper"], wh, ws["lower"])
 
     def destroy(self, ws):
@@ -246,6 +272,7 @@ BACKENDS = {"git": GitWs, "tsrc": TsrcWs, "overlay": OverlayWs}
 
 
 # ---------------------------------------------------------------- simulation
+
 
 def crates_of(files):
     return sorted({f.split("/")[1] for f in files if f.startswith("crates/") and f.count("/") >= 2})
@@ -443,8 +470,12 @@ def main():
     if a.warm and a.verify == "check":
         crates = crates_of(sum((t["files"] for t in repo.tasks), []))
         t0 = time.monotonic()
-        subprocess.run(["cargo", "check", "-q", f"-j{a.jobs}"] + sum((["-p", c] for c in crates), []),
-                       cwd=repo.integ, env=env, capture_output=True)
+        subprocess.run(
+            ["cargo", "check", "-q", f"-j{a.jobs}"] + sum((["-p", c] for c in crates), []),
+            cwd=repo.integ,
+            env=env,
+            capture_output=True,
+        )
         print(f"warm-up: {ms(t0) / 1000:.0f} s", flush=True)
 
     t_start = time.monotonic()
@@ -462,10 +493,15 @@ def main():
         return round(sum(v) / len(v), 1) if v else 0
 
     res = {
-        "backend": a.backend, "agents": a.agents, "tasks": a.tasks, "batch": a.batch,
-        "think_s": a.think, "verify": a.verify,
+        "backend": a.backend,
+        "agents": a.agents,
+        "tasks": a.tasks,
+        "batch": a.batch,
+        "think_s": a.think,
+        "verify": a.verify,
         "wall_s": round(wall, 1),
-        "merged": done["merged"], "dropped": done["dropped"],
+        "merged": done["merged"],
+        "dropped": done["dropped"],
         "merged_per_min": round(done["merged"] / wall * 60, 2),
         "reject_agent_apply": len(stats.v.get("reject_agent_apply", [])),
         "reject_conflict": len(stats.v.get("reject_conflict", [])),
@@ -477,9 +513,12 @@ def main():
         "refresh_at_submit": len(stats.v.get("refresh_at_submit", [])),
         "refresh_skipped_overlap": len(stats.v.get("refresh_skipped_overlap", [])),
         "stale_at_submit": sum(stats.v.get("staleness", [])),
-        "ws_create_ms": avg("ws_create_ms"), "ws_destroy_ms": avg("ws_destroy_ms"),
-        "agent_apply_ms": avg("agent_apply_ms"), "changeset_ms": avg("changeset_ms"),
-        "snapshot_ms": avg("snapshot_ms"), "verify_ms": avg("verify_ms"),
+        "ws_create_ms": avg("ws_create_ms"),
+        "ws_destroy_ms": avg("ws_destroy_ms"),
+        "agent_apply_ms": avg("agent_apply_ms"),
+        "changeset_ms": avg("changeset_ms"),
+        "snapshot_ms": avg("snapshot_ms"),
+        "verify_ms": avg("verify_ms"),
         "avg_batch": avg("batch_size"),
         "vcs_overhead_ms_per_task": round(avg("ws_create_ms") + avg("ws_destroy_ms") + avg("changeset_ms"), 1),
         "agent_errors": stats.v.get("agent_error", [])[:3],
