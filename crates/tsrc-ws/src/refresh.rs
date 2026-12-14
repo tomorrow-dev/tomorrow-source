@@ -111,6 +111,9 @@ impl Workspace {
             bail!("{}: unreadable refresh record", self.dir.display());
         };
         let repo = self.repo()?;
+        if !Path::new(snapshot).is_dir() {
+            extract_snapshot(&repo, new, Path::new(snapshot))?;
+        }
         let moved = if let Some(b) = self.branch()? {
             let full = format!("refs/heads/{b}");
             git(&repo, &["update-ref", &full, new, old]).is_ok() || git(&repo, &["rev-parse", &full])? == new
@@ -121,7 +124,10 @@ impl Workspace {
         if !moved {
             let _ = fs::remove_file(gitdir.join("index.refresh"));
             fs::remove_file(self.dir.join(REFRESHING))?;
-            bail!("the branch of {} moved during the refresh: nothing was changed", self.dir.display());
+            bail!(
+                "the branch of {} could not be moved (it moved or its ref is locked): nothing was changed",
+                self.dir.display()
+            );
         }
         if gitdir.join("index.refresh").is_file() {
             fs::rename(gitdir.join("index.refresh"), gitdir.join("index"))?;

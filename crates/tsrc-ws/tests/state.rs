@@ -274,3 +274,17 @@ fn a_half_destroyed_workspace_breaks_nothing() {
     state.remove_broken("broken").unwrap();
     assert_eq!(state.names().unwrap(), ["w"]);
 }
+
+#[test]
+fn gc_never_removes_a_mounted_warm_build() {
+    let t = tempfile::tempdir().unwrap();
+    let cache = t.path().join("cache");
+    let build = cache.join("target-0123456789abcdef");
+    fs::create_dir_all(&build).unwrap();
+    fs::write(cache.join(".tsrc-warm-cache"), "").unwrap();
+    // What a mount holds on each warm build it uses, from whatever repository.
+    let lock = nix::fcntl::Flock::lock(fs::File::open(&build).unwrap(), nix::fcntl::FlockArg::LockShared).unwrap();
+    assert!(tsrc_ws::gc_warm_cache(&cache, 0, &[]).unwrap().is_empty());
+    drop(lock);
+    assert_eq!(tsrc_ws::gc_warm_cache(&cache, 0, &[]).unwrap().len(), 1);
+}

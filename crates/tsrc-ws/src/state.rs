@@ -308,6 +308,9 @@ impl State {
         for (_, ws) in self.workspaces()? {
             used.extend(ws.lower().ok());
             used.extend(ws.live_mounts().into_iter().map(|m| m.lower));
+            // The snapshot an interrupted refresh moves to: the next `refresh` completes it.
+            let record = fs::read_to_string(ws.dir().join(crate::refresh::REFRESHING)).unwrap_or_default();
+            used.extend(record.lines().nth(2).map(PathBuf::from));
         }
         let used: Vec<PathBuf> = used.iter().filter_map(|u| fs::canonicalize(u).ok()).collect();
         // Workspaces made by path: forget those that are gone.

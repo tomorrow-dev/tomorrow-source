@@ -93,6 +93,9 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Every mount holds a shared lock on each warm build it uses, and `gc` removes only a build it can lock: a mounted
+  build stays whichever repository, cache or directory `gc` runs from. `gc` also keeps the snapshot of an
+  interrupted refresh, which the next `refresh` re-extracts if it is missing.
 - A path workspace and a named one can no longer check out the same branch; `gc --cache` refuses a directory that is
   not a warm-build cache and removes only warm builds; `gc` keeps what every live mount uses, not only the last
   mount's layers.
