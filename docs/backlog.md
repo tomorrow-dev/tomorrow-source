@@ -5,6 +5,45 @@ they run through a subscription via the agent's CLI, never through an API key.
 
 ## Next
 
+### Agents run inside workspaces (seen 2026-12-15)
+
+Seen first on a Rust and React monorepo: three Claude Code agents, each started with `tsrc ws exec <name> -- claude -p`
+in a held workspace (`--memory 6G`), one removing a module from a large Rust crate. Half a day was lost to the items
+below; none is covered by the conformance suite or the benches, which drive agents from the host.
+
+28. **An out-of-memory command kills the whole session**: the `exec` scope keeps systemd's default `OOMPolicy=stop`,
+    so when one `rustc` crosses the workspace budget systemd stops the scope and the agent with it (SIGTERM, exit 143).
+    Seen four times in a row on one workspace, even with `CARGO_BUILD_JOBS=1`, before raising the budget by hand.
+    Target: `OOMPolicy=continue` on `exec` and `run` scopes, so only the offending process dies and the agent reads
+    the failure; and tsrc reports it (`tsrc: killed by the workspace memory budget (6G)`, from the unit's
+    `memory.events` / result `oom-kill`) instead of a bare 143.
+29. **Admission matches the whole command line**: `[admission] heavy` patterns are searched in every argument, so an
+    agent whose prompt is passed as an argument and mentions `cargo test` is admitted as one heavy command: it waits
+    for the single slot, then holds it for its whole session and serialises every other workspace. Workaround: prompt
+    on stdin. Target: match the program and its leading arguments (`cargo build`, `pnpm test`), not free text, with
+    `exec --light` to opt out.
+30. **Admission does not reach agents' own commands**: it only applies to the command given to `tsrc ws exec`. An
+    agent running inside the workspace starts `cargo` and `pnpm` itself, out of admission: slots and `min_available`
+    protect nothing once agents live in workspaces, and only the slice's `MemoryMax` bounds them. Target: `exec` puts
+    shims first on the workspace's `PATH` for the programs of `[admission] heavy`, which wait for a slot and memory,
+    then exec the real binary (`TSRC_ADMITTED` already prevents nesting).
+31. **Budget fixed for the life of a holder**: raising the memory of a held workspace takes
+    `systemctl --user set-property --runtime tsrc_<name>_<hash>.slice MemoryMax=10G`, with the hashed slice name
+    found by hand. Target: `tsrc ws budget <name> [--cpu] [--memory]` on a live holder, and the budget in `tsrc ws
+    list`.
+32. **Verification blind to layers**: `tsrc integrate` runs the whole `[verify]` command in any workspace. A
+    workspace held without the Rust layer (front-end work) would run a cold workspace-wide `cargo clippy` (tens of
+    GB, half an hour), so its verification was skipped instead. Target: per-command conditions in `[verify]`
+    (changed paths, required layer), or at least a warning when verification needs a layer the workspace lacks.
+33. **Integration guide for CLI agents**: `docs/integration/` covers Tomorrow Code only. Document running Claude Code
+    or Codex CLI through `exec`: every workspace shares the path `/tmp/tsrc-work`, which the agent must trust once
+    (otherwise Claude Code ignores the project's permission allowlist and every build asks for approval); pass the
+    prompt on stdin (item 29); set environment on the `exec` (`exec <name> -- env VAR=1 claude ...`), never as a
+    prefix in the agent's commands (it breaks allowlists such as `Bash(cargo:*)`); host file tools cannot read
+    `/proc/<pid>/root/tmp/tsrc-work` from a sandboxed host, so inspect through `exec`.
+
+### Earlier
+
 1. **A large project with real agents**: done at 2 agents and one-crate verification (bench 0013: 1.8× faster,
    −84% disk). Next: 4+ agents and workspace-wide verification on a machine with enough memory.
 2. **Smarter merges**: `[merge.drivers]` in `tsrc.toml` plugs any merge driver into `tsrc integrate`. Next:
